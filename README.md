@@ -34,7 +34,7 @@ Useful addresses while developing:
 
 ## Ship it
 
-**Website.** Every push to `master` that touches `web/` runs the tests and publishes to GitHub Pages.
+**Website.** Every push to `master` that touches `web/` runs the tests and publishes the build to the `gh-pages` branch, which GitHub Pages serves.
 
 **iPhone app.** Every push builds the app for the simulator and saves screenshots to the `ci-screens` branch. To send a build to TestFlight, run the "iOS app" workflow by hand (Actions, iOS app, Run workflow). That needs three repo secrets, the same ones as the other apps:
 
