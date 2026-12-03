@@ -1,0 +1,210 @@
+name: iOS app
+on:
+  push:
+    branches: [master]
+    paths:
+      - "ios/**"
+      - "web/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Upload to TestFlight"
+        type: boolean
+        default: true
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  BUNDLE_ID: com.aaronmorais.junglebox
+  APP_NAME: Jungle Box
+
+jobs:
+  # Builds the app for the simulator, unsigned, then runs it and saves a screenshot of
+  # each screen to the ci-screens branch, so the app can be checked without a phone.
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Select newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+      - run: brew install xcodegen
+      - name: Build the web game into the app
+        run: sh ios/build-web.sh
+      - run: cd ios && xcodegen generate
+      - name: Build (simulator, unsigned)
+        run: |
+          set -o pipefail
+          cd ios
+          xcodebuild -project JungleBox.xcodeproj -scheme JungleBox -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning: |BUILD (SUCCEEDED|FAILED)" || true
+          (grep -E "error:" build.log || true) | sed -E "s#^$PWD/##" | sort -u | head -80 | while IFS= read -r l; do echo "::error::$l"; done
+          mkdir -p "$RUNNER_TEMP/shots"
+          tail -n 120 build.log > "$RUNNER_TEMP/shots/build-tail.txt"
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Screenshots
+        run: |
+          set -x
+          APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/JungleBox.app"
+          ls "$APP" | head -30
+          ls "$APP/web" | head -30
+          pick() {
+            xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          want=sys.argv[1]
+          d=json.load(sys.stdin)['devices']
+          c=[(k,x) for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')]
+          c.sort(key=lambda t:t[0])
+          m=[t for t in c if want in t[1]['name']] or c
+          print(m[-1][1]['udid'], m[-1][1]['name'], file=sys.stderr)
+          print(m[-1][1]['udid'])" "$1"
+          }
+          shoot() {
+            UDID="$1"; TAG="$2"
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 || true
+            xcrun simctl install "$UDID" "$APP"
+            shot() {
+              name="$1"; query="$2"; wait="$3"
+              xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+              if [ -n "$query" ]; then
+                xcrun simctl launch "$UDID" "$BUNDLE_ID" -jbquery "$query"
+              else
+                xcrun simctl launch "$UDID" "$BUNDLE_ID"
+              fi
+              sleep "$wait"
+              xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/shots/$TAG-$name.png"
+            }
+            shot home "" 9
+            shot game1 "demo=casual&seed=8&ff=40" 8
+            shot game2 "demo=casual&seed=12&ff=128" 8
+            shot game3 "demo=good&seed=5&ff=150&depot=classic" 8
+            shot howto "screen=howto&page=1" 7
+            shot hats "screen=hats&xp=5200" 7
+            shot missions "screen=missions&xp=950" 7
+            xcrun simctl shutdown "$UDID" || true
+          }
+          shoot "$(pick 'Pro Max')" big
+          shoot "$(pick 'iPhone SE')" small || true
+          ls -la "$RUNNER_TEMP/shots"
+      - name: Publish screenshots to the ci-screens branch
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          for f in *.png; do
+            [ -f "$f" ] || continue
+            # The simulator saves landscape apps sideways. Stand them up.
+            W=$(sips -g pixelWidth "$f" | awk '/pixelWidth/{print $2}')
+            H=$(sips -g pixelHeight "$f" | awk '/pixelHeight/{print $2}')
+            if [ "$H" -gt "$W" ]; then sips -r 270 "$f" >/dev/null; fi
+          done
+          git init -q -b ci-screens
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "Jungle Box screenshots from run ${{ github.run_number }} (${{ github.sha }})" > README.md
+          git add -A
+          git commit -qm "Jungle Box screenshots, run ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-screens
+
+  # Only when asked for, and only once the App Store Connect key is set up (see README.md).
+  prepare:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    outputs:
+      team_id: ${{ steps.asc.outputs.team_id }}
+      app_id: ${{ steps.asc.outputs.app_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q pyjwt cryptography
+      - id: asc
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ]; then
+            echo "::error::Set the ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 repo secrets first (see README.md)."
+            exit 1
+          fi
+          printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8"
+          ASC_KEY_PATH="$RUNNER_TEMP/key.p8" python ios/scripts/asc.py prepare
+
+  testflight:
+    needs: prepare
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Select newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+      - run: brew install xcodegen
+      - name: Build the web game into the app
+        run: sh ios/build-web.sh
+      - run: cd ios && xcodegen generate
+      - name: Archive and upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          TEAM_ID: ${{ needs.prepare.outputs.team_id }}
+        run: |
+          set -o pipefail
+          KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          cd ios
+          xcodebuild -project JungleBox.xcodeproj -scheme JungleBox -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/JungleBox.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            "${AUTH[@]}" archive 2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          (grep -E "error:" archive.log || true) | sort -u | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/JungleBox.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" \
+            "${AUTH[@]}" 2>&1 | tee export.log | tail -n 40
+          (grep -E "error:" export.log || true) | sort -u | head -20 | while IFS= read -r l; do echo "::error::$l"; done
+          grep -qiE "EXPORT SUCCEEDED|Upload succeeded|Uploaded" export.log
+      - name: TestFlight testers
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          pip3 install -q --break-system-packages pyjwt cryptography || pip3 install -q pyjwt cryptography
+          printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8"
+          ASC_KEY_PATH="$RUNNER_TEMP/key.p8" python3 ios/scripts/asc.py testers "${{ needs.prepare.outputs.app_id }}" || echo "::warning::Could not update the TestFlight tester group. Add yourself in App Store Connect."
+          echo "### Uploaded Jungle Box build ${{ github.run_number }} to TestFlight" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,48 @@
+name: JungleBox
+options:
+  bundleIdPrefix: com.aaronmorais
+  deploymentTarget:
+    iOS: "16.4"
+targets:
+  JungleBox:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: JungleBox
+        excludes:
+          - "web"
+          - "web/**"
+      # The built web game (web/dist), copied in by build-web.sh. A folder
+      # reference, so it lands in the app bundle with its structure intact.
+      - path: JungleBox/web
+        type: folder
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Jungle Box
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        LSApplicationCategoryType: public.app-category.casual-games
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aaronmorais.junglebox
+        PRODUCT_NAME: JungleBox
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: NO

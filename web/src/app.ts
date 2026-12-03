@@ -1,0 +1,993 @@
+// The app around the game: boot, the main loop, input, and every screen.
+
+import { Bot, BOT_SKILLS } from "./core/bot";
+import { DEPOTS, DEPOT_ORDER, DepotId, GOLD_POWER, POWER_INFO, RIDER_INFO, SPECIES, TUNING, streakMultiplier } from "./core/defs";
+import {
+  HATS,
+  MAX_RANK,
+  Mission,
+  Profile,
+  RunSummary,
+  Settings,
+  Unlock,
+  applyRun,
+  depotUnlocked,
+  fmt,
+  hatUnlocked,
+  loadProfile,
+  missionText,
+  newProfile,
+  nextUnlock,
+  rankForXp,
+} from "./core/profile";
+import { GameEvent, GameSim } from "./core/sim";
+import { ICON, logoSvg, portrait } from "./art/ui";
+import { boxOpenSvg, heartSvg } from "./art/props";
+import { GameAudio } from "./game/audio";
+import { native } from "./game/native";
+import { SpriteBank } from "./game/sprites";
+import { GameView, Insets, THEMES } from "./game/view";
+import { h, hideToast, toast } from "./ui/dom";
+
+const STEP = 1 / 120;
+type Mode = "boot" | "menu" | "play" | "paused" | "ending" | "results";
+
+interface Hud {
+  root: HTMLElement;
+  score: HTMLElement;
+  mult: HTMLElement;
+  multText: HTMLElement;
+  multBar: HTMLElement;
+  round: HTMLElement;
+  powers: HTMLElement;
+  hearts: HTMLElement;
+  shownScore: number;
+  shownMult: number;
+  shownHearts: number;
+  shownSlots: number;
+  shownRound: number;
+  shownPowers: string;
+}
+
+export class App {
+  profile: Profile = newProfile();
+  readonly audio = new GameAudio();
+  readonly sprites = new SpriteBank();
+  readonly view: GameView;
+  sim: GameSim | null = null;
+  mode: Mode = "boot";
+
+  private ui: HTMLElement;
+  private canvas: HTMLCanvasElement;
+  private hud: Hud | null = null;
+  private bot: Bot | null = null;
+  private last = 0;
+  private acc = 0;
+  private depot: DepotId = "classic";
+  private endTimer = 0;
+  private slow = 0;
+  private frames = 0;
+  private howPage = 0;
+  private params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
+
+  constructor() {
+    this.ui = document.getElementById("ui")!;
+    this.canvas = document.getElementById("game") as HTMLCanvasElement;
+    this.view = new GameView(this.canvas, this.sprites, this.audio);
+  }
+
+  // ---- Boot ----------------------------------------------------------------
+
+  async boot(): Promise<void> {
+    this.profile = loadProfile(native.load());
+    if (this.params.has("xp")) this.profile.xp = Number(this.params.get("xp")) || 0;
+    this.depot = this.profile.depot;
+    this.applySettings();
+    this.audio.init();
+    this.bindInput();
+    window.addEventListener("resize", () => this.layout());
+    window.addEventListener("orientationchange", () => window.setTimeout(() => this.layout(), 250));
+    document.addEventListener("visibilitychange", () => {
+      const visible = document.visibilityState === "visible";
+      if (!visible && this.mode === "play") this.pause();
+      this.audio.setActive(visible);
+      this.last = 0;
+    });
+    window.addEventListener("pagehide", () => this.save());
+
+    const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;
+    const fontJobs: Promise<unknown>[] = fonts
+      ? [fonts.load('700 20px "Fredoka"'), fonts.load('600 20px "Fredoka"'), fonts.load('500 20px "Fredoka"'), fonts.load('400 20px "Rye"')]
+      : [];
+    const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+    await Promise.race([Promise.all([this.layout(), ...fontJobs]).catch(() => undefined), wait(4000)]);
+
+    this.showHome();
+    requestAnimationFrame((t) => this.frame(t));
+    document.getElementById("boot")?.classList.add("gone");
+    window.setTimeout(() => document.getElementById("boot")?.remove(), 600);
+    native.ready();
+
+    const demo = this.params.get("demo");
+    const screen = this.params.get("screen");
+    if (demo) this.startGame((this.params.get("depot") as DepotId) || this.depot, demo);
+    else if (screen === "missions") this.showMissions();
+    else if (screen === "hats") this.showHats();
+    else if (screen === "settings") this.showSettings();
+    else if (screen === "howto") this.showHowTo(Number(this.params.get("page")) || 0);
+  }
+
+  private insets(): Insets {
+    const probe = document.getElementById("safe-probe");
+    if (!probe) return { l: 0, t: 0, r: 0, b: 0 };
+    const cs = getComputedStyle(probe);
+    const px = (v: string) => parseFloat(v) || 0;
+    return { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight), b: px(cs.paddingBottom) };
+  }
+
+  private layout(): Promise<void> {
+    const job = this.view.resize(window.innerWidth, window.innerHeight, this.insets());
+    const root = document.documentElement.style;
+    root.setProperty("--stage-x", `${this.view.ox}px`);
+    root.setProperty("--stage-y", `${this.view.oy}px`);
+    root.setProperty("--ss", `${this.view.scale}px`);
+    return job;
+  }
+
+  save(): void {
+    this.profile.depot = this.depot;
+    native.save(JSON.stringify(this.profile));
+  }
+
+  private applySettings(): void {
+    this.audio.musicOn = this.profile.settings.music;
+    this.audio.sfxOn = this.profile.settings.sfx;
+    native.hapticsOn = this.profile.settings.haptics;
+  }
+
+  private setSetting(key: keyof Settings, value: boolean): void {
+    this.profile.settings[key] = value;
+    this.applySettings();
+    if (key === "music") this.audio.setMusicOn(value);
+    this.save();
+  }
+
+  private click(): void {
+    this.audio.unlock();
+    this.audio.sfx("tick");
+    native.haptic("light");
+  }
+
+  // ---- Input -----------------------------------------------------------------
+
+  private bindInput(): void {
+    const c = this.canvas;
+    const playing = () => this.mode === "play" && this.sim !== null && this.bot === null;
+    c.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.audio.unlock();
+      if (!playing() || !this.sim) return;
+      try {
+        c.setPointerCapture(e.pointerId);
+      } catch {
+        // Capture is a nicety. Dragging still works without it.
+      }
+      const p = this.view.toStage(e.clientX, e.clientY);
+      this.sim.touchDown(e.pointerId, p);
+      this.tips();
+    });
+    c.addEventListener("pointermove", (e) => {
+      if (!playing() || !this.sim) return;
+      e.preventDefault();
+      this.sim.touchMove(e.pointerId, this.view.toStage(e.clientX, e.clientY));
+    });
+    const up = (e: PointerEvent) => {
+      if (!this.sim) return;
+      if (e.type === "pointercancel") this.sim.touchCancel(e.pointerId);
+      else this.sim.touchUp(e.pointerId, this.view.toStage(e.clientX, e.clientY));
+    };
+    c.addEventListener("pointerup", up);
+    c.addEventListener("pointercancel", up);
+    for (const type of ["contextmenu", "gesturestart", "gesturechange", "dblclick", "selectstart"]) {
+      document.addEventListener(type, (e) => e.preventDefault());
+    }
+    document.addEventListener("touchmove", (e) => {
+      const t = e.target as HTMLElement | null;
+      if (!t || !t.closest(".scroll")) e.preventDefault();
+    }, { passive: false });
+    document.addEventListener(
+      "pointerdown",
+      () => {
+        native.touched = true;
+        this.audio.unlock();
+      },
+      { capture: true },
+    );
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" || e.key === "p" || e.key === " ") {
+        if (this.mode === "play") this.pause();
+        else if (this.mode === "paused") this.resume();
+      }
+    });
+  }
+
+  // ---- Main loop ---------------------------------------------------------------
+
+  private frame(now: number): void {
+    requestAnimationFrame((t) => this.frame(t));
+    const raw = this.last ? (now - this.last) / 1000 : 1 / 60;
+    this.last = now;
+    const dt = Math.min(raw, 0.1);
+    const sim = this.sim;
+
+    if (sim && (this.mode === "play" || this.mode === "ending")) {
+      this.acc += dt;
+      const events: GameEvent[] = [];
+      let guard = 0;
+      while (this.acc >= STEP && guard++ < 24) {
+        if (this.bot) this.bot.step(STEP);
+        sim.step(STEP);
+        const drained = sim.drain();
+        for (let i = 0; i < drained.length; i++) events.push(drained[i]);
+        this.acc -= STEP;
+      }
+      if (events.length > 0) {
+        this.view.handle(events);
+        this.onEvents(events);
+      }
+      this.view.update(dt);
+      this.updateHud();
+      if (this.mode === "ending") {
+        this.endTimer -= dt;
+        if (this.endTimer <= 0) this.finishRun();
+      }
+    }
+    if (this.sim) this.view.draw();
+
+    // If the device cannot keep up, trade a little sharpness for smoothness.
+    if (this.mode === "play") {
+      this.frames++;
+      if (raw > 0.026) this.slow++;
+      if (this.frames >= 150) {
+        if (this.slow > 60 && this.view.maxDpr > 1.5) {
+          this.view.maxDpr = this.view.maxDpr > 2 ? 2 : 1.5;
+          void this.layout();
+        }
+        this.frames = 0;
+        this.slow = 0;
+      }
+    }
+  }
+
+  private onEvents(events: GameEvent[]): void {
+    for (const e of events) {
+      if (e.type === "gameOver") {
+        this.mode = "ending";
+        this.endTimer = 1.5;
+        this.audio.music(null);
+        hideToast();
+      } else if (e.type === "streak" && e.up && this.hud) {
+        this.hud.mult.classList.remove("pop");
+        void this.hud.mult.offsetWidth;
+        this.hud.mult.classList.add("pop");
+      } else if (e.type === "spawn" && this.sim) {
+        const a = this.sim.animals.find((x) => x.id === e.id);
+        if (a && a.rider === "pig") this.tip("pig", "A pig! Pigs don't go in boxes. Let it ride past.");
+        if (a && a.gold && a.rider !== "pig") this.tip("gold", `A gold ${RIDER_INFO[a.rider].name.toLowerCase()}! Drop it in its box for a power-up.`);
+      } else if (e.type === "boxed" && e.full) {
+        this.tip("ship", "This box is full. Tap it to ship it!");
+      } else if (e.type === "boxed") {
+        this.tip("number", "That number is how many more will fit.");
+      } else if (e.type === "seatLost") {
+        this.tip("overdue", "Its spot on the belt is gone. Box it, quick!");
+      }
+    }
+  }
+
+  /** Shows a one-time hint. Each hint appears once per player, ever. */
+  private tip(key: string, text: string): void {
+    if (this.bot || this.profile.tips[key]) return;
+    this.profile.tips[key] = true;
+    toast(text, 4600, true);
+  }
+
+  private tips(): void {
+    // Nothing to do on touch yet; the first-animal hint is time based (see updateHud).
+  }
+
+  // ---- Game flow ------------------------------------------------------------------
+
+  startGame(depot: DepotId, demo?: string): void {
+    this.audio.unlock();
+    this.depot = depot;
+    const seedParam = this.params.get("seed");
+    const seed = seedParam ? Number(seedParam) : (Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0;
+    const sim = new GameSim(DEPOTS[depot], seed || 1);
+    this.sim = sim;
+    this.bot = demo ? new Bot(sim, BOT_SKILLS[demo] ?? BOT_SKILLS.good, 3) : null;
+    this.view.attach(sim, this.profile.hat);
+    this.acc = 0;
+    this.frames = 0;
+    this.slow = 0;
+    this.mode = "play";
+    this.audio.duck(false);
+    this.audio.setMusicRate(1);
+    this.audio.music("game");
+    this.showHud();
+    // For screenshots and tests: jump ahead in time before the first frame.
+    const ff = Number(this.params.get("ff")) || 0;
+    if (demo && ff > 0) {
+      const events: GameEvent[] = [];
+      for (let t = 0; t < ff && !sim.over; t += STEP) {
+        this.bot?.step(STEP);
+        sim.step(STEP);
+        events.push(...sim.drain());
+        if (events.length > 200) events.splice(0, events.length - 50);
+      }
+      this.view.update(0.016);
+    }
+  }
+
+  pause(): void {
+    if (this.mode !== "play" || !this.sim) return;
+    this.mode = "paused";
+    // Put down anything in hand so nothing is stuck to a finger that left.
+    for (const a of this.sim.animals.slice()) if (a.held) this.sim.touchCancel(a.touch);
+    this.view.handle(this.sim.drain());
+    this.audio.duck(true);
+    this.showPause();
+  }
+
+  resume(): void {
+    if (this.mode !== "paused") return;
+    this.mode = "play";
+    this.last = 0;
+    this.acc = 0;
+    this.audio.duck(false);
+    this.showHud();
+  }
+
+  private quit(): void {
+    this.sim = null;
+    this.bot = null;
+    this.view.detach();
+    this.audio.duck(false);
+    this.showHome();
+  }
+
+  private finishRun(): void {
+    const sim = this.sim;
+    if (!sim) return;
+    this.mode = "results";
+    const summary = this.bot ? null : applyRun(this.profile, this.depot, sim.stats);
+    if (summary) this.save();
+    this.audio.music("menu");
+    this.showResults(
+      summary ?? {
+        depot: this.depot,
+        score: sim.score,
+        round: sim.round,
+        best: this.profile.best[this.depot] ?? 0,
+        newBest: false,
+        missions: [],
+        xpFromScore: 0,
+        xpFromMissions: 0,
+        rankBefore: rankForXp(this.profile.xp),
+        rankAfter: rankForXp(this.profile.xp),
+        unlocks: [],
+      },
+    );
+  }
+
+  // ---- Screens: shared bits ----------------------------------------------------------
+
+  private set(...nodes: HTMLElement[]): void {
+    this.ui.replaceChildren(...nodes);
+    this.hud = null;
+  }
+
+  private btn(label: string, iconSvg: string | null, cls: string, onTap: () => void, disabled = false): HTMLButtonElement {
+    const b = h("button", { class: `btn ${cls}`, disabled, "aria-label": label || cls });
+    if (iconSvg) b.insertAdjacentHTML("beforeend", iconSvg);
+    if (label) b.append(h("span", { text: label }));
+    b.addEventListener("click", () => {
+      this.click();
+      onTap();
+    });
+    return b;
+  }
+
+  private sky(...children: HTMLElement[]): HTMLElement {
+    return h(
+      "div",
+      { class: "screen sky" },
+      h("div", { class: "cloud c1" }),
+      h("div", { class: "cloud c2" }),
+      h("div", { class: "cloud c3" }),
+      ...children,
+    );
+  }
+
+  private header(title: string, onBack: () => void, ...extra: HTMLElement[]): HTMLElement {
+    return h("div", { class: "header" }, this.btn("", ICON.back, "round small", onBack), h("h1", { class: "title", text: title }), h("div", { class: "spacer" }), ...extra);
+  }
+
+  private bar(frac: number, cls = ""): HTMLElement {
+    const inner = h("i");
+    inner.style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
+    return h("div", { class: `bar ${cls}` }, inner);
+  }
+
+  private rankChip(onTap: () => void): HTMLElement {
+    const r = rankForXp(this.profile.xp);
+    const chip = h(
+      "button",
+      { class: "rank-chip", "aria-label": "Rank and missions" },
+      h("div", { class: "rank-num", text: String(r.rank) }),
+      h("div", { class: "rank-text" }, h("div", { class: "rank-title", text: r.title }), this.bar(r.need > 0 ? r.into / r.need : 1)),
+    );
+    chip.addEventListener("click", () => {
+      this.click();
+      onTap();
+    });
+    return chip;
+  }
+
+  private missionRow(m: Mission, from: number, to: number, done: boolean): HTMLElement {
+    const bar = this.bar(from / m.target, done ? "" : "pink");
+    const fill = bar.firstElementChild as HTMLElement;
+    window.setTimeout(() => (fill.style.width = `${Math.round(Math.min(1, to / m.target) * 100)}%`), 350);
+    return h(
+      "div",
+      { class: `mission ${done ? "done" : ""}` },
+      h(
+        "div",
+        { class: "mission-main" },
+        h("div", { class: "mission-text", text: missionText(m) }),
+        bar,
+      ),
+      h(
+        "div",
+        { class: "mission-xp" },
+        h("div", { text: done ? "done!" : `+${m.xp} xp` }),
+        h("div", { class: "mission-count", text: done ? `+${m.xp} xp` : `${fmt(Math.min(to, m.target))} / ${fmt(m.target)}` }),
+      ),
+    );
+  }
+
+  private unlockArt(u: Unlock): string {
+    if (u.kind === "hat") return portrait("penguin", { hat: u.id, key: `u${u.id}` });
+    return boxOpenSvg("lion", `u${u.id}`);
+  }
+
+  // ---- Home ----------------------------------------------------------------------------
+
+  showHome(): void {
+    this.mode = "menu";
+    this.sim = null;
+    this.view.detach();
+    this.audio.music("menu");
+    hideToast();
+
+    const depotIndex = DEPOT_ORDER.indexOf(this.depot);
+    const def = DEPOTS[this.depot];
+    const open = depotUnlocked(this.profile, this.depot);
+    const best = this.profile.best[this.depot] ?? 0;
+    const info = open
+      ? best > 0
+        ? `best ${fmt(best)} · round ${this.profile.bestRound[this.depot] ?? 1}`
+        : def.blurb
+      : `unlocks at rank ${def.unlockRank}`;
+    const cycle = (d: number) => {
+      this.depot = DEPOT_ORDER[(depotIndex + d + DEPOT_ORDER.length) % DEPOT_ORDER.length];
+      this.showHome();
+    };
+    const card = h(
+      "div",
+      { class: `depot-card ${open ? "" : "locked"}` },
+      h("div", { class: "depot-name", text: def.name }),
+      h("div", { class: "depot-info", text: info }),
+    );
+    const play = this.btn("play", ICON.play, "play", () => this.startGame(this.depot), !open);
+
+    const riders = ["penguin", "lion", "pig", "hippo", "elephant"] as const;
+    const parade = h("div", { class: "parade" }, h("div", { class: "parade-belt" }));
+    riders.forEach((r, i) => {
+      const el = h("div", { class: "rider", html: portrait(r, { hat: r === "pig" ? undefined : this.profile.hat, key: `par${i}` }) });
+      el.style.animationDelay = `${-i * 4.4}s`;
+      (el.firstElementChild as HTMLElement).style.animationDelay = `${-i * 0.23}s`;
+      parade.append(el);
+    });
+
+    const done = this.profile.missionsDone;
+    const missions = this.btn("missions", ICON.missions, "small", () => this.showMissions());
+    if (done > 0) missions.append(h("div", { class: "badge", text: String(done) }));
+
+    this.set(
+      this.sky(
+        parade,
+        h(
+          "div",
+          { class: "pad" },
+          h("div", { class: "home-top" }, this.rankChip(() => this.showMissions()), this.btn("", ICON.gearDark, "round small white", () => this.showSettings())),
+          h(
+            "div",
+            { class: "home-mid" },
+            h("div", { class: "logo", html: logoSvg() }),
+            h(
+              "div",
+              { class: "home-play" },
+              h(
+                "div",
+                { class: "depot" },
+                this.btn("", ICON.prevDark, "round small white", () => cycle(-1)),
+                card,
+                this.btn("", ICON.nextDark, "round small white", () => cycle(1)),
+              ),
+              play,
+            ),
+            h("div", { class: "tiles" }, missions, this.btn("hats", ICON.hat, "small", () => this.showHats()), this.btn("how to play", ICON.help, "small", () => this.showHowTo(0))),
+          ),
+          h("div", { class: "home-bottom" }, h("div", { class: "byline", text: "a TapA Studios game" })),
+        ),
+      ),
+    );
+  }
+
+  // ---- HUD -------------------------------------------------------------------------------
+
+  private showHud(): void {
+    const dark = this.sim ? THEMES[this.sim.depot.theme].dark : false;
+    const pause = h("button", { class: "hud-pause", html: ICON.pause, "aria-label": "Pause" });
+    pause.addEventListener("click", () => {
+      this.click();
+      this.pause();
+    });
+    const score = h("div", { class: "hud-score", text: "0" });
+    const multText = h("span", { text: "x1" });
+    const multBar = h("b");
+    const mult = h("div", { class: "hud-mult" }, multText, h("i", null, multBar));
+    const round = h("div", { class: "pill", text: "get ready" });
+    const powers = h("div", { style: "display:flex;gap:calc(var(--ss)*6)" });
+    const hearts = h("div", { class: "hud-hearts" });
+    const root = h(
+      "div",
+      { class: `hud ${dark ? "dark" : ""}` },
+      h("div", { class: "hud-left" }, this.bot ? h("span") : pause, score, mult),
+      h("div", { class: "hud-mid" }, round, powers),
+      hearts,
+    );
+    this.ui.replaceChildren(root);
+    this.hud = { root, score, mult, multText, multBar, round, powers, hearts, shownScore: -1, shownMult: -1, shownHearts: -1, shownSlots: -1, shownRound: -1, shownPowers: "" };
+    this.updateHud();
+  }
+
+  private updateHud(): void {
+    const hud = this.hud;
+    const sim = this.sim;
+    if (!hud || !sim) return;
+    if (sim.score !== hud.shownScore) {
+      // Roll the score up rather than snapping, so big payouts feel big.
+      const gap = sim.score - Math.max(0, hud.shownScore);
+      const next = hud.shownScore < 0 || gap < 3 ? sim.score : Math.round(hud.shownScore + Math.max(1, gap * 0.22));
+      hud.shownScore = next;
+      hud.score.textContent = fmt(next);
+    }
+    const mult = sim.mult;
+    const tier = streakMultiplier(sim.streak);
+    const tiers = TUNING.streakTiers;
+    const lo = tiers[tier - 1];
+    const hi = tier < tiers.length ? tiers[tier] : lo;
+    const frac = hi > lo ? (sim.streak - lo) / (hi - lo) : 1;
+    const key = mult * 1000 + Math.round(frac * 100);
+    if (key !== hud.shownMult) {
+      hud.shownMult = key;
+      hud.multText.textContent = `x${mult}`;
+      hud.multBar.style.width = `${Math.round(frac * 100)}%`;
+      hud.mult.className = `hud-mult m${Math.min(5, tier)}${hud.mult.classList.contains("pop") ? " pop" : ""}`;
+    }
+    if (sim.round !== hud.shownRound) {
+      hud.shownRound = sim.round;
+      hud.round.textContent = sim.round > 0 ? `round ${sim.round}` : "get ready";
+    }
+    const pk = `${sim.freeze > 0 ? Math.ceil(sim.freeze) : 0}|${sim.roar > 0 ? Math.ceil(sim.roar) : 0}`;
+    if (pk !== hud.shownPowers) {
+      hud.shownPowers = pk;
+      hud.powers.replaceChildren();
+      if (sim.freeze > 0) hud.powers.append(h("div", { class: "pill power", html: `${ICON.snow}<span>${Math.ceil(sim.freeze)}</span>` }));
+      if (sim.roar > 0) hud.powers.append(h("div", { class: "pill power roar", html: `<span>2x</span><span>${Math.ceil(sim.roar)}</span>` }));
+    }
+    const slots = Math.max(TUNING.hearts, sim.hearts);
+    if (sim.hearts !== hud.shownHearts || slots !== hud.shownSlots) {
+      const lost = hud.shownHearts >= 0 && sim.hearts < hud.shownHearts;
+      const gained = hud.shownHearts >= 0 && sim.hearts > hud.shownHearts;
+      hud.shownHearts = sim.hearts;
+      hud.shownSlots = slots;
+      hud.hearts.replaceChildren();
+      for (let i = 0; i < slots; i++) {
+        const full = i >= slots - sim.hearts;
+        const el = h("span", { html: heartSvg(full) });
+        if (lost && i === slots - sim.hearts - 1) el.className = "lost";
+        if (gained && i === slots - sim.hearts) el.className = "gain";
+        hud.hearts.append(el);
+      }
+    }
+    // The very first hint: once the first animal is well out on the belt.
+    if (!this.profile.tips["drag"] && sim.round === 1 && sim.animals.some((a) => a.s > 110)) {
+      this.tip("drag", "Tap and hold an animal, then carry it to its box!");
+    }
+  }
+
+  // ---- Pause ---------------------------------------------------------------------------------
+
+  private toggle(key: keyof Settings, svg: string, label: string): HTMLButtonElement {
+    const b = h("button", { class: `btn round small toggle ${this.profile.settings[key] ? "" : "off"}`, html: svg, "aria-label": label, title: label });
+    b.addEventListener("click", () => {
+      const on = !this.profile.settings[key];
+      this.setSetting(key, on);
+      b.classList.toggle("off", !on);
+      this.click();
+    });
+    return b;
+  }
+
+  private showPause(): void {
+    const best = this.profile.best[this.depot] ?? 0;
+    const overlay = h(
+      "div",
+      { class: "dim" },
+      h(
+        "div",
+        { class: "card pause-card" },
+        h("h1", { class: "title", text: "paused" }),
+        h("div", { class: "kv" }, h("span", { html: `score to beat: <b>${fmt(best)}</b>` }), h("span", { html: `round: <b>${this.sim ? this.sim.round : 0}</b>` })),
+        h(
+          "div",
+          { class: "row" },
+          this.btn("resume", ICON.play, "", () => this.resume()),
+          this.btn("restart", ICON.restart, "", () => this.startGame(this.depot)),
+          this.btn("quit", ICON.home, "", () => this.quit()),
+        ),
+        h(
+          "div",
+          { class: "toggles" },
+          this.toggle("music", ICON.music, "Music"),
+          this.toggle("sfx", ICON.sound, "Sound effects"),
+          this.toggle("haptics", ICON.buzz, "Vibration"),
+        ),
+      ),
+    );
+    this.ui.append(overlay);
+  }
+
+  // ---- Results -------------------------------------------------------------------------------
+
+  private showResults(s: RunSummary): void {
+    const rankUp = s.rankAfter.rank > s.rankBefore.rank;
+    const xp = s.xpFromScore + s.xpFromMissions;
+    const scoreEl = h("div", { class: "res-big", text: "0" });
+    // Count the score up.
+    const start = performance.now();
+    const tick = (now: number) => {
+      const k = Math.min(1, (now - start) / 900);
+      scoreEl.textContent = fmt(Math.round(s.score * (1 - Math.pow(1 - k, 3))));
+      if (k < 1 && scoreEl.isConnected) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+
+    const left = h(
+      "div",
+      { class: "card res-score" },
+      h("h1", { class: "title", text: "game over!" }),
+      h("div", null, h("div", { class: "sub", text: "your score" }), scoreEl),
+      s.newBest ? h("div", { class: "res-new", text: "new highscore!" }) : h("div", { class: "res-best", text: `highscore: ${fmt(s.best)}` }),
+      h("div", { class: "res-best", text: `${DEPOTS[s.depot].name} · round ${s.round}` }),
+      h("div", { class: "row" }, this.btn("play again", ICON.restart, "", () => this.startGame(this.depot)), this.btn("", ICON.homeDark, "round white", () => this.showHome())),
+    );
+
+    const after = s.rankAfter;
+    const fromFrac = rankUp ? 0 : s.rankBefore.need > 0 ? s.rankBefore.into / s.rankBefore.need : 1;
+    const toFrac = after.need > 0 ? after.into / after.need : 1;
+    const rankBar = this.bar(fromFrac);
+    window.setTimeout(() => ((rankBar.firstElementChild as HTMLElement).style.width = `${Math.round(toFrac * 100)}%`), 500);
+    const upcoming = nextUnlock(after.rank);
+    const right = h(
+      "div",
+      { class: "card res-side" },
+      h("h3", { text: "missions" }),
+      ...(s.missions.length > 0
+        ? s.missions.map((m) => this.missionRow(m.mission, m.before, m.after, m.completed))
+        : [h("div", { class: "sub", text: "Demo run, nothing saved." })]),
+      h(
+        "div",
+        { class: "rankline" },
+        h("div", { class: "rank-num", text: String(after.rank) }),
+        h(
+          "div",
+          { class: "rankline-main" },
+          h(
+            "div",
+            { class: "rankline-top" },
+            h("span", { text: after.title }),
+            h("span", { text: after.rank >= MAX_RANK ? `+${fmt(xp)} xp · top rank` : `+${fmt(xp)} xp${upcoming ? ` · next: ${upcoming.unlocks[0].name}` : ""}` }),
+          ),
+          rankBar,
+        ),
+      ),
+    );
+
+    this.set(h("div", { class: "dim" }, h("div", { class: "results" }, left, right)));
+    if (rankUp) {
+      window.setTimeout(() => {
+        if (this.mode === "results") this.showUnlocks(after.rank, after.title, s.unlocks.slice());
+      }, 1100);
+    }
+  }
+
+  private showUnlocks(rank: number, title: string, unlocks: Unlock[]): void {
+    this.audio.sfx("rankUp");
+    native.haptic("success");
+    const u = unlocks.shift();
+    const overlay = h("div", { class: "dim" });
+    const card = h(
+      "div",
+      { class: "card unlock-card" },
+      h("div", { class: "unlock-kicker", text: `rank ${rank}` }),
+      h("h1", { class: "title", text: title }),
+      u ? h("div", { class: "unlock-art", html: this.unlockArt(u) }) : null,
+      u ? h("div", { class: "sub", text: u.kind === "hat" ? `New hat: ${u.name}!` : `New level: ${u.name}!` }) : null,
+      this.btn(unlocks.length > 0 ? "next" : "ok!", null, "", () => {
+        overlay.remove();
+        if (u && u.kind === "hat" && this.profile.hat === "none") {
+          this.profile.hat = u.id;
+          this.save();
+        }
+        if (unlocks.length > 0) this.showUnlocks(rank, title, unlocks);
+      }),
+    );
+    overlay.append(h("div", { class: "rays" }), card);
+    this.ui.append(overlay);
+  }
+
+  // ---- Missions and rank -----------------------------------------------------------------------
+
+  showMissions(): void {
+    this.mode = "menu";
+    const p = this.profile;
+    const r = rankForXp(p.xp);
+    const upcoming = nextUnlock(r.rank);
+    const t = p.totals;
+    const animals = SPECIES.reduce((n, s) => n + t.boxed[s], 0);
+    const stat = (label: string, value: number) => h("div", { html: `${label} <b>${fmt(value)}</b>` });
+    this.set(
+      this.sky(
+        h(
+          "div",
+          { class: "pad" },
+          this.header("missions", () => this.showHome()),
+          h(
+            "div",
+            { class: "two" },
+            h(
+              "div",
+              { class: "card" },
+              ...p.missions.map((m) => this.missionRow(m, m.progress, m.progress, false)),
+              h("p", { class: "sub", text: "Finish missions to earn XP and rank up." }),
+            ),
+            h(
+              "div",
+              { class: "card" },
+              h(
+                "div",
+                { class: "rankline", style: "margin-top:0" },
+                h("div", { class: "rank-num", text: String(r.rank) }),
+                h(
+                  "div",
+                  { class: "rankline-main" },
+                  h("div", { class: "rankline-top" }, h("span", { text: r.title }), h("span", { text: r.need > 0 ? `${fmt(r.into)} / ${fmt(r.need)} xp` : "top rank" })),
+                  this.bar(r.need > 0 ? r.into / r.need : 1),
+                ),
+              ),
+              upcoming
+                ? h(
+                    "div",
+                    { class: "ladder-next" },
+                    h("div", { class: "ladder-art", html: this.unlockArt(upcoming.unlocks[0]) }),
+                    h(
+                      "div",
+                      null,
+                      h("div", { class: "sub", text: `rank ${upcoming.rank} unlocks` }),
+                      h("div", { class: "rank-title", text: upcoming.unlocks.map((u) => u.name).join(" + ") }),
+                    ),
+                  )
+                : h("div", { class: "ladder-next" }, h("div", { class: "rank-title", text: "That's everything. Nothing left to unlock." })),
+              h(
+                "div",
+                { class: "stat-grid" },
+                stat("runs", t.runs),
+                stat("animals boxed", animals),
+                stat("perfect packs", t.perfects),
+                stat("boxes shipped", t.shipped),
+                stat("pigs waved past", t.pigs),
+                stat("best streak", t.bestStreak),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---- Hats ----------------------------------------------------------------------------------------
+
+  showHats(): void {
+    this.mode = "menu";
+    const grid = h("div", { class: "hats" });
+    const model = ["penguin", "lion", "hippo", "elephant"] as const;
+    HATS.forEach((hat, i) => {
+      const open = hatUnlocked(this.profile, hat.id);
+      const tile = h(
+        "button",
+        { class: `hat ${open ? "" : "locked"} ${this.profile.hat === hat.id ? "on" : ""}`, "aria-label": hat.name },
+        h("span", { style: "display:contents", html: portrait(model[i % model.length], { hat: hat.id, key: `h${i}` }) }),
+        h("div", { class: "hat-name", text: open ? hat.name : `rank ${hat.rank}` }),
+      );
+      tile.addEventListener("click", () => {
+        this.click();
+        if (!open) {
+          toast(`${hat.name} unlocks at rank ${hat.rank}.`, 2200);
+          return;
+        }
+        this.profile.hat = hat.id;
+        this.save();
+        this.showHats();
+      });
+      grid.append(tile);
+    });
+    this.set(this.sky(h("div", { class: "pad" }, this.header("hats", () => this.showHome()), h("div", { class: "scroll" }, grid))));
+  }
+
+  // ---- Settings --------------------------------------------------------------------------------------
+
+  showSettings(): void {
+    this.mode = "menu";
+    const sw = (key: keyof Settings, label: string) => {
+      const s = h("button", { class: `switch ${this.profile.settings[key] ? "on" : ""}`, "aria-label": label });
+      s.addEventListener("click", () => {
+        const on = !this.profile.settings[key];
+        this.setSetting(key, on);
+        s.classList.toggle("on", on);
+        this.click();
+      });
+      return h("div", { class: "set-row" }, h("span", { text: label }), s);
+    };
+    let armed = false;
+    const reset = h("button", { class: "linkbtn", text: "reset my progress" });
+    reset.addEventListener("click", () => {
+      if (!armed) {
+        armed = true;
+        reset.textContent = "sure? tap again to reset";
+        return;
+      }
+      const keep = this.profile.settings;
+      this.profile = newProfile();
+      this.profile.settings = keep;
+      this.depot = "classic";
+      this.save();
+      toast("Progress reset.", 2000);
+      this.showSettings();
+    });
+    const privacy = h("button", { class: "linkbtn", text: "privacy policy" });
+    privacy.addEventListener("click", () => native.openUrl("https://junglebox.aaronmorais.com/privacy.html"));
+    this.set(
+      this.sky(
+        h(
+          "div",
+          { class: "pad" },
+          this.header("options", () => this.showHome()),
+          h(
+            "div",
+            { class: "two" },
+            h(
+              "div",
+              { class: "card settings" },
+              sw("music", "music"),
+              sw("sfx", "sound effects"),
+              sw("haptics", "vibration"),
+              h("div", { class: "row", style: "justify-content:flex-start;margin-top:auto" }, this.btn("how to play", ICON.help, "small", () => this.showHowTo(0))),
+            ),
+            h(
+              "div",
+              { class: "card" },
+              h("div", {
+                class: "credits",
+                html:
+                  `<b>Jungle Box</b><br>` +
+                  `a TapA Studios game, 2012 - 2026<br><br>` +
+                  `<b>Aaron Morais<br>Anthony Wong<br>Priscilla Wong<br>Tony Guo</b><br><br>` +
+                  `Thanks for playing!<br><br>` +
+                  `Fonts: Fredoka and Rye (SIL Open Font License).<br>` +
+                  `No ads. No tracking. Your save stays on this device.`,
+              }),
+              h("div", { class: "row", style: "justify-content:space-between;margin-top:auto" }, privacy, reset),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---- How to play -----------------------------------------------------------------------------------
+
+  showHowTo(page: number): void {
+    this.mode = "menu";
+    const P = (r: Parameters<typeof portrait>[0], o: Parameters<typeof portrait>[1] = {}) => portrait(r, { ...o, key: `ht${page}${r}${o.gold ? "g" : ""}${o.expr ?? ""}` });
+    const box = (s: (typeof SPECIES)[number]) => boxOpenSvg(s, `ht${page}`);
+    const mini = (html: string) => `<span class="mini">${html}</span>`;
+    const arrow = `<span class="arrow">${ICON.arrow}</span>`;
+    // Most of this is word for word from the 2012 how-to-play slides.
+    const pages: { art: string; body: string }[] = [
+      {
+        art: P("penguin") + arrow + box("penguin"),
+        body: `<h2>Your Job!</h2><p>Sort the animals into the appropriate boxes. The number of animals you need is indicated on the box.</p>`,
+      },
+      {
+        art: P("penguin", { expr: "flail" }),
+        body: `<p>1. tap &amp; hold the precious penguin</p><p>2. carry the penguin to the box</p><p>3. drop the penguin into the box</p><p>4. watch the number drop by one</p><p>5. tap the box to ship it</p>`,
+      },
+      {
+        art: box("lion"),
+        body: `<h2>Perfect Pack!</h2><p>Fill a box until its number hits zero, then ship it. That's a Perfect Pack, and it's worth way more points!</p><p>Box animals without a mistake to build a streak. Bigger streak, bigger points!</p>`,
+      },
+      {
+        art: mini(P("pig")) + mini(P("hippo", { expr: "flail" })) + mini(box("elephant")),
+        body:
+          `<p class="lose">You <span class="big">LOSE A LIFE</span> if</p><ul>` +
+          `<li>an animal reaches the other end of the belt</li>` +
+          `<li>you drop an animal into the wrong box</li>` +
+          `<li>a number on any box becomes negative</li>` +
+          `<li>you drop a pig into any box</li></ul>`,
+      },
+      {
+        art: mini(P("penguin", { gold: true })) + mini(P("elephant", { gold: true })) + mini(P("lion", { gold: true })) + mini(P("hippo", { gold: true })),
+        body:
+          `<h2>Power Ups!</h2><ul>` +
+          `<li>A gold penguin freezes the conveyor belt</li>` +
+          `<li>A gold elephant gives you an extra life (which you can store up to 5 lives)</li>` +
+          `<li>A gold lion doubles your points</li>` +
+          `<li>A gold hippo ships all your boxes</li></ul><p class="lose">Drop a gold animal into its box to use it.</p>`,
+      },
+      {
+        art: P("lion") + P("elephant"),
+        body: `<h2>Good luck<br>&amp;<br>have fun! =)</h2>`,
+      },
+    ];
+    const n = pages.length;
+    const i = Math.max(0, Math.min(n - 1, page));
+    this.howPage = i;
+    const pg = pages[i];
+    const dots = h("div", { class: "dots" });
+    for (let k = 0; k < n; k++) dots.append(h("i", { class: k === i ? "on" : "" }));
+    const last = i === n - 1;
+    this.set(
+      this.sky(
+        h(
+          "div",
+          { class: "pad" },
+          this.header("how to play", () => this.showHome()),
+          h(
+            "div",
+            { class: "howto" },
+            this.btn("", ICON.back, "round small white", () => this.showHowTo(i - 1), i === 0),
+            h("div", { class: "card" }, h("div", { class: "howto-art", html: pg.art }), h("div", { class: "howto-body", html: pg.body })),
+            last ? this.btn("", ICON.play, "round", () => this.startGame(depotUnlocked(this.profile, this.depot) ? this.depot : "classic")) : this.btn("", ICON.next, "round small", () => this.showHowTo(i + 1)),
+          ),
+          dots,
+        ),
+      ),
+    );
+    // The white back arrow uses the dark glyph.
+    const first = this.ui.querySelector(".howto > .btn.white");
+    if (first) first.innerHTML = ICON.prevDark;
+  }
+}
