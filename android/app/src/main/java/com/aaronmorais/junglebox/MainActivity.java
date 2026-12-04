@@ -20,6 +20,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import androidx.webkit.WebViewAssetLoader;
 
@@ -57,9 +59,27 @@ public class MainActivity extends Activity {
             getWindow().setDecorFitsSystemWindows(false);
         }
 
+        // Android 13 and later hand the Back gesture over this way. Older ones call onBackPressed.
+        if (Build.VERSION.SDK_INT >= 33) BackHook.install(this);
+
         String query = getIntent() != null ? getIntent().getStringExtra("jbquery") : null;
         startWebView(saved, query);
         hideSystemBars();
+    }
+
+    /** Kept in a class of its own so phones older than Android 13 never have to look at it. */
+    @TargetApi(33)
+    private static final class BackHook {
+        static void install(final MainActivity activity) {
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new OnBackInvokedCallback() {
+                        @Override
+                        public void onBackInvoked() {
+                            activity.handleBack();
+                        }
+                    });
+        }
     }
 
     /**
@@ -220,15 +240,19 @@ public class MainActivity extends Activity {
         if (web != null) web.saveState(out);
     }
 
-    /** Back pauses a round, and leaves the app from anywhere else. */
     @Override
     public void onBackPressed() {
+        handleBack();
+    }
+
+    /** Back pauses a round, steps out of a menu screen, and leaves the app from the title screen. */
+    void handleBack() {
         if (web == null) {
             finish();
             return;
         }
         web.evaluateJavascript(
-                "(function(){var a=window.__jb;if(!a)return 'leave';if(a.mode==='play'){a.pause();return 'stay';}return a.mode==='paused'?'stay':'leave';})()",
+                "(function(){var a=window.__jb;return a&&a.back&&a.back()?'stay':'leave';})()",
                 value -> {
                     if (value == null || value.contains("leave")) finish();
                 });

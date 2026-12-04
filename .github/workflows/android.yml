@@ -136,10 +136,21 @@ jobs:
             adb shell input tap 1630 570
             sleep 8
             adb exec-out screencap -p > shots/1b-after-tapping-play.png
+            adb shell input keyevent KEYCODE_BACK
+            sleep 3
+            adb exec-out screencap -p > shots/1c-after-back-while-playing.png
+            adb shell dumpsys window | grep mCurrentFocus | grep -q junglebox && echo "back while playing: the app stayed on screen" >> shots/notes.txt || echo "back while playing: THE APP CLOSED" >> shots/notes.txt
             ./shot.sh 2-jungle-depot 14 "demo=show&seed=2&depot=classic&ff=144.5&stop=146.5&carry=1"
             ./shot.sh 3-twin-lanes 14 "demo=show&seed=3&depot=twin&ff=103.5&stop=105.5&carry=1"
             ./shot.sh 4-big-bend 14 "demo=show&seed=2&depot=bend&ff=212&stop=214&carry=1"
             ./shot.sh 5-hats 14 "screen=hats&xp=5200&hat=tophat&still=1"
+            adb shell input keyevent KEYCODE_BACK
+            sleep 3
+            adb exec-out screencap -p > shots/5b-after-back-on-hats.png
+            adb shell dumpsys window | grep mCurrentFocus | grep -q junglebox && echo "back on the hats screen: the app stayed on screen" >> shots/notes.txt || echo "back on the hats screen: THE APP CLOSED" >> shots/notes.txt
+            adb shell input keyevent KEYCODE_BACK
+            sleep 3
+            adb shell dumpsys window | grep mCurrentFocus | grep -q junglebox && echo "back on the title screen: THE APP STAYED OPEN" >> shots/notes.txt || echo "back on the title screen: the app closed, as it should" >> shots/notes.txt
             adb logcat -d -v threadtime -b main,system,crash | grep -E "junglebox|JungleBox|chromium|AndroidRuntime|FATAL|DEBUG   :|ActivityManager: Killing|ActivityTaskManager: (START|Displayed)" | grep -vE "AppsFilter|GoogleInputMethodService|ImeTracker|WindowManagerShell" | tail -n 300 > shots/log.txt || true
             cat shots/notes.txt
             ls -la shots

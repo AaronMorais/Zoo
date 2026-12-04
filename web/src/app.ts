@@ -46,6 +46,8 @@ export class App {
   private last = 0;
   private acc = 0;
   private needsDraw = true;
+  /** True while the title screen is the one showing. */
+  private atHome = false;
   private layoutQueued = false;
   private fast = 0;
   private cursor = "";
@@ -656,7 +658,30 @@ export class App {
   // ---- Screens: shared bits ----------------------------------------------------------
 
   private set(...nodes: HTMLElement[]): void {
+    this.atHome = false;
     this.ui.replaceChildren(...nodes);
+  }
+
+  /**
+   * The Back button or gesture on Android. Returns whether the game used it.
+   * If it did not, the app closes, which is what Back does on a title screen.
+   */
+  back(): boolean {
+    if (this.mode === "play") {
+      this.pause();
+      return true;
+    }
+    // Paused stays paused, and a run that is ending is left to finish.
+    if (this.mode === "paused" || this.mode === "ending") return true;
+    if (this.mode === "results") {
+      this.showHome();
+      return true;
+    }
+    if (this.mode !== "menu") return false;
+    // From the title screen Back leaves, unless a card (the hidden menu) is open over it.
+    if (this.atHome && !this.ui.querySelector(".dim")) return false;
+    this.showHome();
+    return true;
   }
 
   private btn(label: string, iconSvg: string | null, cls: string, onTap: () => void, disabled = false): HTMLButtonElement {
@@ -812,6 +837,7 @@ export class App {
         ),
       ),
     );
+    this.atHome = true;
   }
 
   /** The logo. Five quick taps on it open the hidden menu. */
