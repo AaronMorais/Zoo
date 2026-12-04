@@ -20,6 +20,7 @@ import {
   nextUnlock,
   rankForXp,
 } from "./core/profile";
+import { Glide, Pace } from "./core/glide";
 import { GameEvent, GameSim } from "./core/sim";
 import { ICON, logoSvg, portrait } from "./art/ui";
 import { boxOpenSvg, heartSvg } from "./art/props";
@@ -46,6 +47,10 @@ export class App {
   private last = 0;
   private acc = 0;
   private needsDraw = true;
+  /** Fingers and mice on the stage, by pointer id. */
+  private fingers = new Map<number, Glide>();
+  /** How steadily each kind of pointer reports. A mouse is allowed more smoothing: its pointer is hidden while it carries. */
+  private paces: Record<string, Pace> = { mouse: new Pace(34, 5), touch: new Pace(20), pen: new Pace(20) };
   /** True while the title screen is the one showing. */
   private atHome = false;
   private layoutQueued = false;
@@ -273,9 +278,10 @@ export class App {
   private bindInput(): void {
     const c = this.canvas;
     const playing = () => this.mode === "play" && this.sim !== null && this.bot === null;
-    // Where each finger was last seen. A finger lifts where it last moved, and
-    // some browsers report odd coordinates on the lift itself.
-    const fingers = new Map<number, { x: number; y: number }>();
+    // Each finger (or mouse) on the stage. Its animal follows a smoothed copy of
+    // it, moved once a frame in frame(). A finger lifts where it last really
+    // was, because some browsers report odd coordinates on the lift itself.
+    const fingers = this.fingers;
     const setCursor = (name: string) => {
       if (name === this.cursor) return;
       this.cursor = name;
@@ -292,7 +298,7 @@ export class App {
         // Capture is a nicety. Dragging still works without it.
       }
       const p = this.view.toStage(e.clientX, e.clientY);
-      fingers.set(e.pointerId, p);
+      fingers.set(e.pointerId, new Glide(p.x, p.y, this.paces[e.pointerType] ?? this.paces.touch));
       // A fingertip hides what it touches, so the animal rides above it. A mouse
       // pointer hides nothing, so the animal sits right on it.
       const lift = e.pointerType === "mouse" ? 0 : e.pointerType === "pen" ? 14 : TUNING.liftY;
@@ -306,7 +312,8 @@ export class App {
       }
       e.preventDefault();
       const p = this.view.toStage(e.clientX, e.clientY);
-      if (!fingers.has(e.pointerId)) {
+      const finger = fingers.get(e.pointerId);
+      if (!finger) {
         // A mouse just looking around: show what a click here would do.
         if (e.pointerType === "mouse") {
           const what = this.sim.peek(p);
@@ -314,16 +321,16 @@ export class App {
         }
         return;
       }
-      fingers.set(e.pointerId, p);
-      this.sim.touchMove(e.pointerId, p);
+      // Only note where it is. frame() moves the animal, once per frame.
+      finger.aim(p.x, p.y);
     });
     const up = (e: PointerEvent) => {
-      const last = fingers.get(e.pointerId);
+      const finger = fingers.get(e.pointerId);
       fingers.delete(e.pointerId);
       if (e.pointerType === "mouse") setCursor("");
       if (!this.sim) return;
       if (e.type === "pointercancel") this.sim.touchCancel(e.pointerId);
-      else this.sim.touchUp(e.pointerId, last ?? this.view.toStage(e.clientX, e.clientY));
+      else this.sim.touchUp(e.pointerId, finger ? finger.real : this.view.toStage(e.clientX, e.clientY));
     };
     c.addEventListener("pointerup", up);
     c.addEventListener("pointercancel", up);
@@ -375,6 +382,15 @@ export class App {
 
     const still = sim !== null && this.stopAt > 0 && sim.time >= this.stopAt;
     const running = sim !== null && !still && (this.mode === "play" || this.mode === "ending");
+    if (sim && running && this.fingers.size > 0) {
+      // Carried animals move here, once a frame, rather than whenever the
+      // pointer happens to report. See core/glide.ts.
+      const ms = Math.min(raw * 1000, 50);
+      for (const [id, finger] of this.fingers) {
+        finger.step(now, ms);
+        sim.touchMove(id, finger);
+      }
+    }
     if (sim && running) {
       this.acc += dt;
       const events: GameEvent[] = [];
