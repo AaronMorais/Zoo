@@ -17,7 +17,7 @@ https://junglebox.aaronmorais.com has the front page. The game itself plays in a
   - `site/` and `src/landing.ts` are the website's front page, plus the privacy and support pages.
 - `ios/` is the iPhone app: a small Swift shell that runs the same web bundle in a full-screen web view. It works offline and adds haptics and a save file.
 - `android/` is the Android app: the same idea, a small Java shell around the same web bundle.
-- `store/` has the App Store listing text.
+- `store/` has the App Store listing (text and pictures), and `store/play/` the same for Google Play.
 - The 2012 original lives on the `legacy-2014` branch.
 
 ## Run it
@@ -62,7 +62,7 @@ base64 -i junglebox-upload.jks | gh secret set ANDROID_KEYSTORE_B64 -R AaronMora
 gh secret set ANDROID_KEYSTORE_PASSWORD -R AaronMorais/zoo
 ```
 
-After that the workflow also publishes `JungleBox.aab`, the file to upload in the Play Console. The listing text for Play is in `store/play/listing.md`.
+After that the workflow also publishes `JungleBox.aab`, the file to upload in the Play Console. The listing text, the pictures and the steps for Play are in `store/play/`.
 
 ## Credits
 

@@ -63,4 +63,6 @@ No sign-in or account is needed. The whole game is bundled in the app and works 
 
 ## Screenshots
 
-The "iOS app" workflow runs the game in a simulator and saves App Store sized, landscape screenshots to the `ci-screens` branch. Use `1-home.png`, `2-jungle-depot.png`, `3-twin-lanes.png`, `4-big-bend.png` and `5-hats.png`, in that order. (Each has an `alt-` twin taken a few seconds later, in case a system banner landed on the first.)
+The five pictures in `store/screenshots/` (2868 x 1320, the 6.9 inch iPhone size), gameplay first. The "Store listing" workflow uploads them in file name order.
+
+They come from the "iOS app" workflow, which plays the game in a simulator and saves the pictures to the `ci-screens` branch as `store-*.png`. To refresh them, copy the new ones over these and run "Store listing" again.

@@ -275,14 +275,18 @@ def listing():
     builds = [b for b in r.get("data", []) if b["attributes"].get("processingState") == "VALID" and not b["attributes"].get("expired")]
     want = os.environ.get("BUILD_NUMBER", "")
     if want:
-        builds = [b for b in builds if b["attributes"].get("version") == want] or builds
+        # Asked for one build by number: attach that one or nothing, never an older one by surprise.
+        states = ["%s:%s" % (b["attributes"].get("version"), b["attributes"].get("processingState")) for b in r.get("data", [])]
+        builds = [b for b in builds if b["attributes"].get("version") == want]
+        if not builds:
+            print("FAIL  build %s is not ready yet (builds: %s)" % (want, ", ".join(states) or "none"))
     if builds:
         b = builds[0]
         code, r = req("PATCH", "/appStoreVersions/%s/relationships/build" % vid, {"data": {"type": "builds", "id": b["id"]}})
         step("attach build %s" % b["attributes"].get("version"), code, r)
         code, r = req("PATCH", "/builds/%s" % b["id"], {"data": {"type": "builds", "id": b["id"], "attributes": {"usesNonExemptEncryption": False}}})
         step("build %s: no export-controlled encryption" % b["attributes"].get("version"), code, r, good=(200, 201, 204, 409))
-    else:
+    elif not want:
         print("FAIL  no processed build to attach yet")
 
     # ---- App Review contact ----

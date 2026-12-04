@@ -1,6 +1,16 @@
 # Google Play listing for Jungle Box
 
-Everything Google Play asks for, ready to paste into the Play Console once there is a developer account. Character limits are in brackets.
+Everything Google Play asks for, ready to paste into the Play Console. Character limits are in brackets.
+
+## Before any of this
+
+Three things only the account owner can do:
+
+1. **Open a Google Play developer account** at https://play.google.com/console/signup. It costs US$25 once, and Google checks your ID.
+2. **Make the upload key** and give it to the build, with the three commands in the README. After that the "Android app" workflow publishes `JungleBox.aab`.
+3. **Run a closed test.** Google makes every new personal account test with at least 12 people opted in for 14 days in a row before it will let the app go public (https://support.google.com/googleplay/android-developer/answer/14151465). In the Play Console: create the app, upload `JungleBox.aab` to Testing, Closed testing, add 12 Gmail addresses, send them the opt-in link, and wait the two weeks. Then "Apply for production".
+
+An account registered as an organization skips the closed test, but needs a registered business and a D-U-N-S number.
 
 ## Store listing
 
@@ -36,7 +46,7 @@ Jungle Box is a TapA Studios game. We started it in 2012 and finished it in 2026
 
 - **App icon** (512 x 512): `web/static/icon-512.png`
 - **Feature graphic** (1024 x 500): `store/play/feature-graphic.png`
-- **Phone screenshots**: the "Android app" workflow runs the app in an emulator and saves pictures to the `ci-screens-android` branch.
+- **Phone screenshots** (2160 x 1080): the five pictures in `store/play/screenshots/`. They are cut from the pictures the "Android app" workflow takes in an emulator (`ci-screens-android` branch), because Google Play will not take a picture more than twice as wide as it is tall.
 
 ## App content (the questionnaires)
 
