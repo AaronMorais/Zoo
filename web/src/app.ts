@@ -68,6 +68,11 @@ export class App {
   private slow = 0;
   private frames = 0;
   private howPage = 0;
+  private beatBest = false;
+  /** For screenshots: hold the picture still once a demo run reaches this many seconds. */
+  private stopAt = 0;
+  /** For screenshots: when to pick an animal up, so one is in the air in the still. */
+  private carryAt = 0;
   private params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
 
   constructor() {
@@ -80,7 +85,9 @@ export class App {
 
   async boot(): Promise<void> {
     this.profile = loadProfile(native.load());
+    // For screenshots and testing: ?xp=5000&hat=crown
     if (this.params.has("xp")) this.profile.xp = Number(this.params.get("xp")) || 0;
+    if (this.params.has("hat")) this.profile.hat = this.params.get("hat") || "none";
     this.depot = this.profile.depot;
     this.applySettings();
     this.audio.init();
@@ -163,6 +170,9 @@ export class App {
   private bindInput(): void {
     const c = this.canvas;
     const playing = () => this.mode === "play" && this.sim !== null && this.bot === null;
+    // Where each finger was last seen. A finger lifts where it last moved, and
+    // some browsers report odd coordinates on the lift itself.
+    const fingers = new Map<number, { x: number; y: number }>();
     c.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.audio.unlock();
@@ -173,18 +183,23 @@ export class App {
         // Capture is a nicety. Dragging still works without it.
       }
       const p = this.view.toStage(e.clientX, e.clientY);
+      fingers.set(e.pointerId, p);
       this.sim.touchDown(e.pointerId, p);
-      this.tips();
     });
     c.addEventListener("pointermove", (e) => {
       if (!playing() || !this.sim) return;
       e.preventDefault();
-      this.sim.touchMove(e.pointerId, this.view.toStage(e.clientX, e.clientY));
+      if (!fingers.has(e.pointerId)) return;
+      const p = this.view.toStage(e.clientX, e.clientY);
+      fingers.set(e.pointerId, p);
+      this.sim.touchMove(e.pointerId, p);
     });
     const up = (e: PointerEvent) => {
+      const last = fingers.get(e.pointerId);
+      fingers.delete(e.pointerId);
       if (!this.sim) return;
       if (e.type === "pointercancel") this.sim.touchCancel(e.pointerId);
-      else this.sim.touchUp(e.pointerId, this.view.toStage(e.clientX, e.clientY));
+      else this.sim.touchUp(e.pointerId, last ?? this.view.toStage(e.clientX, e.clientY));
     };
     c.addEventListener("pointerup", up);
     c.addEventListener("pointercancel", up);
@@ -220,11 +235,17 @@ export class App {
     const dt = Math.min(raw, 0.1);
     const sim = this.sim;
 
-    if (sim && (this.mode === "play" || this.mode === "ending")) {
+    const still = sim !== null && this.stopAt > 0 && sim.time >= this.stopAt;
+    if (sim && !still && (this.mode === "play" || this.mode === "ending")) {
       this.acc += dt;
       const events: GameEvent[] = [];
       let guard = 0;
       while (this.acc >= STEP && guard++ < 24) {
+        if (this.stopAt > 0 && sim.time >= this.stopAt) break;
+        if (this.carryAt > 0 && sim.time >= this.carryAt) {
+          this.carryAt = 0;
+          this.demoCarry(sim);
+        }
         if (this.bot) this.bot.step(STEP);
         sim.step(STEP);
         const drained = sim.drain();
@@ -245,7 +266,7 @@ export class App {
     if (this.sim) this.view.draw();
 
     // If the device cannot keep up, trade a little sharpness for smoothness.
-    if (this.mode === "play") {
+    if (this.mode === "play" && !this.bot) {
       this.frames++;
       if (raw > 0.026) this.slow++;
       if (this.frames >= 150) {
@@ -291,10 +312,6 @@ export class App {
     toast(text, 4600, true);
   }
 
-  private tips(): void {
-    // Nothing to do on touch yet; the first-animal hint is time based (see updateHud).
-  }
-
   // ---- Game flow ------------------------------------------------------------------
 
   startGame(depot: DepotId, demo?: string): void {
@@ -309,12 +326,16 @@ export class App {
     this.acc = 0;
     this.frames = 0;
     this.slow = 0;
+    this.beatBest = false;
     this.mode = "play";
     this.audio.duck(false);
     this.audio.setMusicRate(1);
     this.audio.music("game");
     this.showHud();
-    // For screenshots and tests: jump ahead in time before the first frame.
+    // For screenshots and tests: jump ahead in time before the first frame,
+    // and optionally hold still a little later (?demo=good&ff=58&stop=60).
+    this.stopAt = demo ? Number(this.params.get("stop")) || 0 : 0;
+    this.carryAt = this.stopAt > 0 && this.params.has("carry") ? this.stopAt - 0.3 : 0;
     const ff = Number(this.params.get("ff")) || 0;
     if (demo && ff > 0) {
       const events: GameEvent[] = [];
@@ -326,6 +347,27 @@ export class App {
       }
       this.view.update(0.016);
     }
+  }
+
+  /** Picks up the animal nearest the middle of the screen and carries it most of the way to its box. */
+  private demoCarry(sim: GameSim): void {
+    let best: { a: GameSim["animals"][number]; bx: number; by: number } | null = null;
+    let bestD = Infinity;
+    for (const a of sim.animals) {
+      if (a.held || a.rider === "pig") continue;
+      const box = sim.boxes.find((b) => b.species === a.rider);
+      if (!box || box.swap > 0 || box.count >= box.capacity) continue;
+      const d = Math.hypot(a.x - 400, a.y - 200);
+      if (d < bestD) {
+        bestD = d;
+        best = { a, bx: box.x, by: box.y };
+      }
+    }
+    if (!best) return;
+    const { a, bx, by } = best;
+    const t = 0.52;
+    sim.touchDown(4242, { x: a.x, y: a.y });
+    sim.touchMove(4242, { x: a.x + (bx - a.x) * t, y: a.y + (by - 44 - a.y) * t + TUNING.liftY });
   }
 
   pause(): void {
@@ -528,7 +570,6 @@ export class App {
             ),
             h("div", { class: "tiles" }, missions, this.btn("hats", ICON.hat, "small", () => this.showHats()), this.btn("how to play", ICON.help, "small", () => this.showHowTo(0))),
           ),
-          h("div", { class: "home-bottom" }, h("div", { class: "byline", text: "a TapA Studios game" })),
         ),
       ),
     );
@@ -611,6 +652,14 @@ export class App {
         if (gained && i === slots - sim.hearts) el.className = "gain";
         hud.hearts.append(el);
       }
+    }
+    // Passing your old best mid-run gets a shout, like any good arcade game.
+    const best = this.profile.best[this.depot] ?? 0;
+    if (!this.beatBest && !this.bot && best > 0 && sim.score > best && !sim.over) {
+      this.beatBest = true;
+      this.view.fx.show("NEW HIGHSCORE!", "", "#c2409f", 1.6);
+      this.audio.sfx("mission");
+      native.haptic("success");
     }
     // The very first hint: once the first animal is well out on the belt.
     if (!this.profile.tips["drag"] && sim.round === 1 && sim.animals.some((a) => a.s > 110)) {
@@ -733,7 +782,7 @@ export class App {
       "div",
       { class: "card unlock-card" },
       h("div", { class: "unlock-kicker", text: `rank ${rank}` }),
-      h("h1", { class: "title", text: title }),
+      h("h1", { class: "title", style: "text-transform:none", text: title }),
       u ? h("div", { class: "unlock-art", html: this.unlockArt(u) }) : null,
       u ? h("div", { class: "sub", text: u.kind === "hat" ? `New hat: ${u.name}!` : `New level: ${u.name}!` }) : null,
       this.btn(unlocks.length > 0 ? "next" : "ok!", null, "", () => {

@@ -77,6 +77,7 @@ export function logoSvg(): string {
   <text font-family="Rye, Georgia, serif" font-size="86" text-anchor="middle" letter-spacing="1" fill="#6b2d5c">
     <textPath href="#lgarc" startOffset="50%">Jungle Box</textPath>
   </text>
+  <text x="330" y="198" font-family="Fredoka, Arial Rounded MT Bold, Helvetica, sans-serif" font-size="21" font-weight="500" text-anchor="middle" fill="#fff" letter-spacing=".3">a TapA Studios game</text>
 </svg>`;
 }
 

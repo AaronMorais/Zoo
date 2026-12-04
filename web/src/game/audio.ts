@@ -75,7 +75,15 @@ export class GameAudio {
     const ctx = new Ctor();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.connect(ctx.destination);
+    // A gentle limiter so a pile-up of effects over the music never crackles.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -9;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.2;
+    this.master.connect(limiter);
+    limiter.connect(ctx.destination);
     this.musicGain = ctx.createGain();
     this.musicGain.gain.value = 0.42;
     this.musicGain.connect(this.master);

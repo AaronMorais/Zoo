@@ -14,6 +14,8 @@ export interface BotSkill {
   tapTime: number;
   /** Chance of dropping an animal into the wrong box. */
   mistake: number;
+  /** How far along the belt (0 to 1) an animal rides before this player reaches for it. */
+  wait?: number;
 }
 
 export const BOT_SKILLS: Record<string, BotSkill> = {
@@ -21,6 +23,8 @@ export const BOT_SKILLS: Record<string, BotSkill> = {
   casual: { hands: 1, actionTime: 1.0, tapTime: 0.45, mistake: 0.02 },
   good: { hands: 1, actionTime: 0.72, tapTime: 0.35, mistake: 0.01 },
   expert: { hands: 2, actionTime: 1.0, tapTime: 0.3, mistake: 0.005 },
+  // Quick hands that let the belt fill up first. Used for screenshots.
+  show: { hands: 2, actionTime: 0.5, tapTime: 0.3, mistake: 0, wait: 0.55 },
 };
 
 export class Bot {
@@ -60,7 +64,7 @@ export class Bot {
 
     // Then the animal closest to escaping that has somewhere to go.
     const waiting: Animal[] = sim.animals
-      .filter((a) => !a.held && a.rider !== "pig" && a.s > 50)
+      .filter((a) => !a.held && a.rider !== "pig" && a.s > Math.max(50, (this.skill.wait ?? 0) * sim.paths[a.belt].length))
       .sort((a, b) => sim.paths[a.belt].length - a.s - (sim.paths[b.belt].length - b.s));
     for (const a of waiting) {
       const home = sim.boxes.find((b) => b.species === a.rider);

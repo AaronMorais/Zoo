@@ -7,7 +7,7 @@
 @font-face { font-family: "Rye"; font-weight: 400; font-display: swap; src: url("fonts/rye-400.woff2") format("woff2"); }
 
 :root {
-  --u: min(1vh, 0.5vw, 6.4px);
+  --u: min(1vh, 0.5vw, 7.6px);
   --ink: #1d1a2b;
   --magenta: #c2409f;
   --magenta-hi: #d868bb;
@@ -125,7 +125,7 @@ svg { display: block; }
 .rank-title { font-size: calc(var(--u) * 3.7); line-height: 1; font-weight: 700; color: var(--plum); white-space: nowrap; }
 .rank-chip .bar { height: calc(var(--u) * 2.2); }
 
-.home-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: calc(var(--u) * 2.6); margin-top: calc(var(--u) * -11.5); position: relative; z-index: 1; }
+.home-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--u) * 2.6); margin-top: calc(var(--u) * -11.5); padding-bottom: calc(var(--u) * 14); position: relative; z-index: 1; }
 .logo { width: calc(var(--u) * 98); max-width: 74vw; margin-bottom: calc(var(--u) * -1.5); filter: drop-shadow(0 calc(var(--u) * 1.4) calc(var(--u) * 1.2) rgba(10,40,90,.3)); animation: sway 5s ease-in-out infinite; transform-origin: 50% 20%; }
 @keyframes sway { 0%, 100% { transform: rotate(-1.1deg); } 50% { transform: rotate(1.1deg); } }
 .home-play { display: flex; align-items: center; gap: calc(var(--u) * 4); }
@@ -136,10 +136,8 @@ svg { display: block; }
 .depot-card.locked { background: rgba(225,228,240,.94); }
 .depot-card.locked .depot-name { color: #5d5670; }
 
-.home-bottom { display: flex; align-items: flex-end; justify-content: space-between; flex: none; position: absolute; left: calc(var(--sl) + var(--u) * 3.4); right: calc(var(--sr) + var(--u) * 3.4); bottom: calc(var(--u) * 9.6); z-index: 2; pointer-events: none; }
 .tiles { display: flex; gap: calc(var(--u) * 2.4); }
 .tiles .btn { position: relative; }
-.byline { font-size: calc(var(--u) * 2.9); font-weight: 500; color: rgba(255,255,255,.95); line-height: 1.3; text-shadow: 0 1px 2px rgba(10,40,90,.5); }
 
 .parade { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--u) * 15); pointer-events: none; z-index: 0; }
 .parade-belt { position: absolute; left: -2%; right: -2%; bottom: calc(var(--u) * -1.5); height: calc(var(--u) * 7.5); background: repeating-linear-gradient(90deg, #2c3038 0, #2c3038 calc(var(--u) * 3.6), #474d57 calc(var(--u) * 3.6), #474d57 calc(var(--u) * 4.2)); border-top: calc(var(--u) * .9) solid #ced4da; border-bottom: calc(var(--u) * .9) solid #ced4da; outline: calc(var(--u) * .5) solid var(--ink); animation: belt 1.2s linear infinite; }

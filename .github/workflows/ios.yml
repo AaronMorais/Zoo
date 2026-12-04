@@ -26,7 +26,7 @@ jobs:
   # each screen to the ci-screens branch, so the app can be checked without a phone.
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 40
     permissions:
       contents: write
     steps:
@@ -58,47 +58,62 @@ jobs:
         run: |
           set -x
           APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/JungleBox.app"
-          ls "$APP" | head -30
           ls "$APP/web" | head -30
-          pick() {
-            xcrun simctl list devices available -j | python3 -c "
+          # A big phone with a plain notch gives clean App Store pictures (the
+          # simulator paints the Dynamic Island into its screenshots).
+          RUNTIME=$(xcrun simctl list runtimes available -j | python3 -c "
           import json,sys
-          want=sys.argv[1]
+          r=[x for x in json.load(sys.stdin)['runtimes'] if x.get('platform')=='iOS' or x['name'].startswith('iOS')]
+          r.sort(key=lambda x:[int(p) for p in x['version'].split('.')])
+          print(r[-1]['identifier'])")
+          UDID=""
+          for T in "iPhone 14 Plus" "iPhone 13 Pro Max" "iPhone 12 Pro Max"; do
+            UDID=$(xcrun simctl create "Jungle Box shots" "$T" "$RUNTIME" 2>/dev/null) && break
+            UDID=""
+          done
+          if [ -z "$UDID" ]; then
+            UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
           d=json.load(sys.stdin)['devices']
           c=[(k,x) for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')]
           c.sort(key=lambda t:t[0])
-          m=[t for t in c if want in t[1]['name']] or c
-          print(m[-1][1]['udid'], m[-1][1]['name'], file=sys.stderr)
-          print(m[-1][1]['udid'])" "$1"
+          m=[t for t in c if 'Pro Max' in t[1]['name']] or c
+          print(m[-1][1]['udid'])")
+          fi
+          xcrun simctl list devices | grep "$UDID" || true
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          shot() {
+            name="$1"; query="$2"
+            out="$RUNNER_TEMP/shots/$name.png"
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+            if [ -n "$query" ]; then
+              xcrun simctl launch "$UDID" "$BUNDLE_ID" -jbquery "$query"
+            else
+              xcrun simctl launch "$UDID" "$BUNDLE_ID"
+            fi
+            # A fresh simulator is slow. Wait until the game is really on screen
+            # (a blank launch screen compresses to almost nothing).
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+              sleep 4
+              xcrun simctl io "$UDID" screenshot "$out" >/dev/null 2>&1 || continue
+              [ "$(stat -f%z "$out" 2>/dev/null || echo 0)" -gt 300000 ] && break
+            done
+            sleep 6
+            xcrun simctl io "$UDID" screenshot "$out"
+            # A second take, in case a system banner dropped in over the first.
+            sleep 7
+            xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/shots/alt-$name.png"
           }
-          shoot() {
-            UDID="$1"; TAG="$2"
-            xcrun simctl boot "$UDID" || true
-            xcrun simctl bootstatus "$UDID" -b
-            xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 || true
-            xcrun simctl install "$UDID" "$APP"
-            shot() {
-              name="$1"; query="$2"; wait="$3"
-              xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
-              if [ -n "$query" ]; then
-                xcrun simctl launch "$UDID" "$BUNDLE_ID" -jbquery "$query"
-              else
-                xcrun simctl launch "$UDID" "$BUNDLE_ID"
-              fi
-              sleep "$wait"
-              xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/shots/$TAG-$name.png"
-            }
-            shot home "" 9
-            shot game1 "demo=casual&seed=8&ff=40" 8
-            shot game2 "demo=casual&seed=12&ff=128" 8
-            shot game3 "demo=good&seed=5&ff=150&depot=classic" 8
-            shot howto "screen=howto&page=1" 7
-            shot hats "screen=hats&xp=5200" 7
-            shot missions "screen=missions&xp=950" 7
-            xcrun simctl shutdown "$UDID" || true
-          }
-          shoot "$(pick 'Pro Max')" big
-          shoot "$(pick 'iPhone SE')" small || true
+          shot 1-home ""
+          shot 2-jungle-depot "demo=show&seed=2&depot=classic&ff=144.5&stop=146.5&carry=1"
+          shot 3-twin-lanes "demo=show&seed=3&depot=twin&ff=103.5&stop=105.5&carry=1"
+          shot 4-big-bend "demo=show&seed=2&depot=bend&ff=212&stop=214&carry=1"
+          shot 5-hats "screen=hats&xp=5200&hat=tophat"
+          shot check-howto "screen=howto&page=1"
+          shot check-missions "screen=missions&xp=950"
+          xcrun simctl shutdown "$UDID" || true
           ls -la "$RUNNER_TEMP/shots"
       - name: Publish screenshots to the ci-screens branch
         if: always()
@@ -121,7 +136,6 @@ jobs:
 
   # Only when asked for, and only once the App Store Connect key is set up (see README.md).
   prepare:
-    needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.testflight
     runs-on: ubuntu-latest
     timeout-minutes: 50

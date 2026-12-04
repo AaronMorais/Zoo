@@ -1083,11 +1083,11 @@ export class GameView {
       ctx.fillRect(0, 0, W, H);
     };
     if (this.frost > 0.01) {
-      ctx.fillStyle = `rgba(116,192,252,${0.16 * this.frost})`;
+      ctx.fillStyle = `rgba(116,192,252,${0.09 * this.frost})`;
       ctx.fillRect(0, 0, W, H);
-      edge("231,245,255", 0.85 * this.frost, 0.3);
+      edge("208,235,255", 0.7 * this.frost, 0.46);
     }
-    if (this.gold > 0.01) edge("255,212,59", (0.45 + 0.15 * Math.sin(this.time * 8)) * this.gold);
+    if (this.gold > 0.01) edge("255,200,40", (0.4 + 0.12 * Math.sin(this.time * 8)) * this.gold, 0.5);
     if (this.fx.flash > 0.01) edge(this.fx.flashColor, 0.75 * this.fx.flash, 0.25);
   }
 }

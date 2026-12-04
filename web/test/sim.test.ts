@@ -243,6 +243,7 @@ test("balance table", () => {
   const rows: string[] = [];
   for (const id of DEPOT_ORDER) {
     for (const [name, skill] of Object.entries(BOT_SKILLS)) {
+      if (name === "show") continue;
       const rounds: number[] = [];
       const scores: number[] = [];
       const times: number[] = [];
