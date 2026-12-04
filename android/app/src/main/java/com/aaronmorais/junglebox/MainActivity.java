@@ -1,15 +1,20 @@
 package com.aaronmorais.junglebox;
 
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -32,6 +37,8 @@ public class MainActivity extends Activity {
     private static final String HOME = "https://" + HOST + "/assets/play/index.html";
 
     private WebView web;
+    /** When the page was last restarted after losing its process. Two in a row means something is wrong. */
+    private long lastRestart = -60000;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -44,6 +51,24 @@ public class MainActivity extends Activity {
             getWindow().setAttributes(lp);
         }
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            // The game fills the whole screen and keeps clear of the camera by itself.
+            // Left alone, older Androids push the picture aside and leave a bare strip.
+            getWindow().setDecorFitsSystemWindows(false);
+        }
+
+        String query = getIntent() != null ? getIntent().getStringExtra("jbquery") : null;
+        startWebView(saved, query);
+        hideSystemBars();
+    }
+
+    /**
+     * Builds the web view and loads the game into it. Called at launch, and again
+     * if Android takes the page's process away (it does that to apps left in the
+     * background when memory runs short), so the game comes back instead of the
+     * app closing.
+     */
+    private void startWebView(Bundle saved, String query) {
         web = new WebView(this);
         web.setBackgroundColor(0xFF9CBE02);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -90,6 +115,28 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 tellPageAboutCutout();
             }
+
+            @Override
+            @TargetApi(Build.VERSION_CODES.O)
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view != web) return true;
+                ViewGroup parent = (ViewGroup) view.getParent();
+                if (parent != null) parent.removeView(view);
+                view.destroy();
+                web = null;
+                long now = SystemClock.elapsedRealtime();
+                boolean again = now - lastRestart > 15000;
+                lastRestart = now;
+                Log.w("JungleBox", "The page's process went away. " + (again ? "Starting the game again." : "Twice in a row, so closing."));
+                if (isFinishing() || isDestroyed()) return true;
+                if (again) {
+                    startWebView(null, null);
+                    hideSystemBars();
+                } else {
+                    finish();
+                }
+                return true;
+            }
         });
 
         web.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -97,15 +144,10 @@ public class MainActivity extends Activity {
             return insets;
         });
 
-        if (saved != null) {
-            web.restoreState(saved);
-        } else {
-            // `adb shell am start ... --es jbquery "demo=show&ff=30"` starts the game
-            // in a given state. The build uses it to take screenshots.
-            String query = getIntent() != null ? getIntent().getStringExtra("jbquery") : null;
-            web.loadUrl(query == null || query.isEmpty() ? HOME : HOME + "?" + query);
-        }
-        hideSystemBars();
+        if (saved != null && web.restoreState(saved) != null) return;
+        // `adb shell am start ... --es jbquery "demo=show&ff=30"` starts the game
+        // in a given state. The build uses it to take screenshots.
+        web.loadUrl(query == null || query.isEmpty() ? HOME : HOME + "?" + query);
     }
 
     /** The page lays itself out around "safe areas". Tell it how wide the camera cut-out is. */
@@ -157,28 +199,34 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        // Pause the round before the page goes quiet, so nothing escapes while you are away.
-        web.evaluateJavascript("(function(){var a=window.__jb;if(a&&a.mode==='play')a.pause();})()", null);
-        web.onPause();
+        if (web != null) {
+            // Pause the round before the page goes quiet, so nothing escapes while you are away.
+            web.evaluateJavascript("(function(){var a=window.__jb;if(a&&a.mode==='play')a.pause();})()", null);
+            web.onPause();
+        }
         super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        web.onResume();
+        if (web != null) web.onResume();
         hideSystemBars();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        web.saveState(out);
+        if (web != null) web.saveState(out);
     }
 
     /** Back pauses a round, and leaves the app from anywhere else. */
     @Override
     public void onBackPressed() {
+        if (web == null) {
+            finish();
+            return;
+        }
         web.evaluateJavascript(
                 "(function(){var a=window.__jb;if(!a)return 'leave';if(a.mode==='play'){a.pause();return 'stay';}return a.mode==='paused'?'stay':'leave';})()",
                 value -> {
