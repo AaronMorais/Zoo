@@ -295,8 +295,14 @@ def listing():
     detail = {"demoAccountRequired": False, "notes": text["reviewNotes"]}
     code, r = req("GET", "/appStoreVersions/%s/appStoreReviewDetail" % vid)
     if code == 200 and r.get("data"):
-        # Already there, with the contact details typed in by hand. Leave it be.
-        code, r = 200, {}
+        # Already there, with the contact details typed in by hand. Those are left
+        # alone: only the notes are sent, and only if they have changed.
+        have = r["data"]
+        if (have.get("attributes") or {}).get("notes") != text["reviewNotes"]:
+            code, r = req("PATCH", "/appStoreReviewDetails/%s" % have["id"], {"data": {"type": "appStoreReviewDetails", "id": have["id"],
+                          "attributes": {"notes": text["reviewNotes"]}}})
+        else:
+            code, r = 200, {}
     else:
         code, r = req("POST", "/appStoreReviewDetails", {"data": {"type": "appStoreReviewDetails", "attributes": detail,
                       "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}}}}})
