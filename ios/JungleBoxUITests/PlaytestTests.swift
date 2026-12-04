@@ -68,6 +68,19 @@ final class PlaytestTests: XCTestCase {
 
     // MARK: Tests
 
+    /// A plain launch, the way a player starts the app: the TapA Studios splash, then the title screen.
+    func test0_Launch() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        snap("check-launch-splash")
+        let play = app.buttons["play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 30), "The title screen never appeared")
+        sleep(4)
+        snap("check-launch-title")
+        XCTAssertTrue(play.isHittable, "The splash is still covering the title screen")
+    }
+
     /// Title screen, start a game, pause it from the corner, resume.
     func test1_PlayAndPause() {
         let app = launch("probe=1&seed=21")

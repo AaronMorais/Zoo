@@ -16,6 +16,7 @@ https://junglebox.aaronmorais.com has the front page. The game itself plays in a
   - `static/` has the game's page, the fonts, the 2012 audio and the 2012 TapA Studios splash.
   - `site/` and `src/landing.ts` are the website's front page, plus the privacy and support pages.
 - `ios/` is the iPhone app: a small Swift shell that runs the same web bundle in a full-screen web view. It works offline and adds haptics and a save file.
+- `android/` is the Android app: the same idea, a small Java shell around the same web bundle.
 - `store/` has the App Store listing text.
 - The 2012 original lives on the `legacy-2014` branch.
 
@@ -50,6 +51,18 @@ gh secret set ASC_KEY_P8 -R AaronMorais/zoo < ~/Downloads/AuthKey_XXXXXXXXXX.p8
 ```
 
 To build on a Mac instead: `sh ios/build-web.sh`, then `cd ios && xcodegen generate` and open `JungleBox.xcodeproj`.
+
+**App Store page.** The "Store listing" workflow fills in App Store Connect from `store/listing.json` and `store/screenshots/` (text, category, age rating, price, pictures, build). It never submits anything.
+
+**Android app.** Every push builds `android/` and puts an installable `JungleBox.apk` on the repo's `android` release, then runs it in an emulator and saves pictures to the `ci-screens-android` branch. Google Play wants a signed bundle, which needs an upload key. Make one once, and keep the file somewhere safe:
+
+```
+keytool -genkeypair -v -keystore junglebox-upload.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
+base64 -i junglebox-upload.jks | gh secret set ANDROID_KEYSTORE_B64 -R AaronMorais/zoo
+gh secret set ANDROID_KEYSTORE_PASSWORD -R AaronMorais/zoo
+```
+
+After that the workflow also publishes `JungleBox.aab`, the file to upload in the Play Console. The listing text for Play is in `store/play/listing.md`.
 
 ## Credits
 
