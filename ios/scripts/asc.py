@@ -8,6 +8,7 @@ Commands:
 """
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -16,16 +17,41 @@ import urllib.request
 import jwt
 
 API = "https://api.appstoreconnect.apple.com/v1"
+UUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+KEY_ID = re.compile(r"^[A-Z0-9]{10}$")
+
+
+def creds():
+    """Key ID and issuer ID, forgiving the two usual slips: stray spaces or line
+    breaks from pasting, and the two values entered the other way round."""
+    kid = "".join(os.environ.get("ASC_KEY_ID", "").split())
+    iss = "".join(os.environ.get("ASC_ISSUER_ID", "").split())
+    if UUID.match(kid) and not UUID.match(iss):
+        kid, iss = iss, kid
+    return kid, iss
+
+
+def describe_creds():
+    """What the three secrets look like, without printing any of them."""
+    kid, iss = creds()
+    key = open(os.environ["ASC_KEY_PATH"]).read()
+    lines = [
+        "ASC_KEY_ID: %d characters, %s" % (len(kid), "looks right" if KEY_ID.match(kid) else "does NOT look like a key ID (expected 10 letters and digits, the XXXXXXXXXX in AuthKey_XXXXXXXXXX.p8)"),
+        "ASC_ISSUER_ID: %d characters, %s" % (len(iss), "looks right" if UUID.match(iss) else "does NOT look like an issuer ID (expected 36 characters like 12345678-abcd-...)"),
+        "ASC_KEY_P8: %d lines, %s" % (len(key.strip().splitlines()), "looks right" if "BEGIN PRIVATE KEY" in key and "END PRIVATE KEY" in key else "does NOT look like a .p8 file"),
+    ]
+    return lines
 
 
 def token():
     key = open(os.environ["ASC_KEY_PATH"]).read()
+    kid, iss = creds()
     now = int(time.time())
     return jwt.encode(
-        {"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 1100, "aud": "appstoreconnect-v1"},
+        {"iss": iss, "iat": now, "exp": now + 1100, "aud": "appstoreconnect-v1"},
         key,
         algorithm="ES256",
-        headers={"kid": os.environ["ASC_KEY_ID"], "typ": "JWT"},
+        headers={"kid": kid, "typ": "JWT"},
     )
 
 
@@ -44,6 +70,18 @@ def call(method, path, body=None, ok=()):
         detail = e.read().decode()[:600]
         if e.code in ok:
             return {"skipped": e.code, "detail": detail}
+        if e.code == 401:
+            shape = describe_creds()
+            for line in shape:
+                print(line)
+            msg = ("App Store Connect did not accept the API key. " + "; ".join(shape) + ". If all three look right, they are "
+                   "not from the same key: the key ID and the .p8 file must be the same key, and the issuer ID must be the "
+                   "one shown above the key list in App Store Connect > Users and Access > Integrations.")
+            print("::error::" + msg)
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                    f.write("### App Store Connect key rejected\n\n" + "\n".join("- " + x for x in shape) + "\n")
+            raise SystemExit(1)
         raise SystemExit("App Store Connect %s %s failed: HTTP %s %s" % (method, path, e.code, detail))
 
 
