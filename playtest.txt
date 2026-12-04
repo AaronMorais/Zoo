@@ -1,0 +1,35 @@
+Test Suite 'All tests' started at 2026-12-04 20:17:27.474.
+Test Suite 'JungleBoxUITests.xctest' started at 2026-12-04 20:17:27.480.
+Test Suite 'PlaytestTests' started at 2026-12-04 20:17:27.480.
+Test Case '-[JungleBoxUITests.PlaytestTests test0_Launch]' started.
+Test Case '-[JungleBoxUITests.PlaytestTests test0_Launch]' passed (42.130 seconds).
+Test Case '-[JungleBoxUITests.PlaytestTests test1_PlayAndPause]' started.
+/Users/runner/work/Zoo/Zoo/ios/JungleBoxUITests/PlaytestTests.swift:25: error: -[JungleBoxUITests.PlaytestTests test1_PlayAndPause] : Failed to terminate com.aaronmorais.junglebox:20200: Failed to terminate com.aaronmorais.junglebox:0
+Test Case '-[JungleBoxUITests.PlaytestTests test1_PlayAndPause]' failed (141.288 seconds).
+Test Case '-[JungleBoxUITests.PlaytestTests test2_CarryAndShip]' started.
+STATUS jb mode=play fps=0 dpr=3.00 score=0 hearts=3 boxed=0 shipped=0 held=0 pause=92,28 animal=261,113 box=546,326
+STATUS jb mode=play fps=37 dpr=3.00 score=0 hearts=3 boxed=0 shipped=0 held=0 pause=92,28 animal=261,113 box=546,326
+STATUS jb mode=play fps=42 dpr=3.00 score=10 hearts=3 boxed=1 shipped=0 held=0 pause=92,28 animal=244,248 box=410,326
+RESULT after carrying one animal: boxed=1 hearts=3
+STATUS jb mode=play fps=32 dpr=3.00 score=15 hearts=3 boxed=0 shipped=1 held=0 pause=92,28 animal=244,248 box=410,326
+RESULT after tapping the box: shipped=1
+STATUS jb mode=play fps=59 dpr=3.00 score=15 hearts=3 boxed=0 shipped=1 held=0 pause=92,28 animal=244,248 box=410,326
+STATUS jb mode=play fps=52 dpr=3.00 score=25 hearts=3 boxed=1 shipped=1 held=0 pause=92,28 animal=115,326 box=410,326
+STATUS jb mode=play fps=59 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+RESULT after three carries: score=35 hearts=3
+STATUS jb mode=paused fps=60 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=play fps=59 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=paused fps=59 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=play fps=62 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=paused fps=54 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=play fps=55 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=paused fps=59 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+STATUS jb mode=play fps=44 dpr=3.00 score=35 hearts=3 boxed=2 shipped=1 held=0 pause=92,28
+RESULT pause worked 4 of 4 times in a row
+Test Case '-[JungleBoxUITests.PlaytestTests test2_CarryAndShip]' passed (79.839 seconds).
+Test Case '-[JungleBoxUITests.PlaytestTests test3_StoreShots]' started.
+Test Case '-[JungleBoxUITests.PlaytestTests test3_StoreShots]' passed (101.313 seconds).
+Test Suite 'PlaytestTests' failed at 2026-12-04 20:23:32.073.
+Test Suite 'JungleBoxUITests.xctest' failed at 2026-12-04 20:23:32.077.
+Test Suite 'All tests' failed at 2026-12-04 20:23:32.078.
+** TEST FAILED **
