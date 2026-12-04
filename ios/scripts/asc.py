@@ -222,31 +222,29 @@ def listing():
         code, r = req("GET", "/appInfos/%s/ageRatingDeclaration" % iid)
         if step("read the age rating form", code, r) and r.get("data"):
             form = r["data"]
-            answers = {}
-            for key, value in form["attributes"].items():
-                # Nothing in the game needs a warning: every "how much" is none, every yes/no is no.
-                if key in ("kidsAgeBand", "ageRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverride", "developerAgeRatingInfoUrl"):
-                    continue
-                if isinstance(value, bool) or key in ("gambling", "unrestrictedWebAccess", "lootBox", "advertising", "messagingAndChat", "userGeneratedContent", "parentalControls", "ageAssurance", "healthOrWellnessTopics", "socialNetworking"):
-                    answers[key] = False
-                else:
-                    answers[key] = "NONE"
-            code, r = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": answers}})
-            if not step("age rating: nothing to declare (%d answers)" % len(answers), code, r):
-                # Some answers may not take these values. Send them one at a time and keep what sticks.
-                kept = 0
-                for key, value in answers.items():
-                    c2, r2 = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": {key: value}}})
-                    if c2 in (200, 201):
-                        kept += 1
-                    else:
-                        alt = "NONE" if value is False else False
-                        c3, r3 = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": {key: alt}}})
-                        if c3 in (200, 201):
-                            kept += 1
-                        else:
-                            step("age rating answer %s" % key, c3, r3)
-                print("ok    age rating: %d of %d answers set one by one" % (kept, len(answers)))
+            # Nothing in the game needs a warning: every yes/no is no, every "how much" is none.
+            yes_no = {"advertising", "ageAssurance", "datingAndRelationships", "gambling", "healthOrWellnessTopics", "lootBox", "messagingAndChat",
+                      "parentalControls", "sharedLocation", "socialMedia", "socialMediaAgeRestricted", "unrestrictedWebAccess", "userGeneratedContent"}
+            skip = {"kidsAgeBand", "ageRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverride", "developerAgeRatingInfoUrl", "gracRatingClassificationNumber"}
+            answers = {k: (False if k in yes_no else "NONE") for k in form["attributes"] if k not in skip}
+            for attempt in range(5):
+                code, r = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": answers}})
+                if code in (200, 201):
+                    break
+                # Apple says which answers are the wrong kind. Flip those and try again.
+                fixed = 0
+                for e in r.get("errors", []):
+                    m = re.search(r"attribute '(\w+)'\. Expected a (BOOLEAN|STRING)", e.get("detail") or "")
+                    if m and m.group(1) in answers:
+                        answers[m.group(1)] = False if m.group(2) == "BOOLEAN" else "NONE"
+                        fixed += 1
+                    m = re.search(r"provide a value for the attribute '(\w+)'", e.get("detail") or "")
+                    if m and m.group(1) not in answers:
+                        answers[m.group(1)] = False if m.group(1) in yes_no else "NONE"
+                        fixed += 1
+                if not fixed:
+                    break
+            step("age rating: nothing to declare (%d answers)" % len(answers), code, r)
 
     code, r = req("PATCH", "/apps/%s" % app, {"data": {"type": "apps", "id": app, "attributes": {"contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}}})
     step("content rights: no third-party content", code, r)
