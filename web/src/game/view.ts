@@ -7,7 +7,7 @@ import { fmt } from "../core/profile";
 import { Animal, GameEvent, GameSim } from "../core/sim";
 import { EYES, HAT_Y, INK } from "../art/animals";
 import { GameAudio } from "./audio";
-import { Fx, drawShape, outlined } from "./fx";
+import { BANNER, FONT, Fx, at as popupAt, drawShape, outlined } from "./fx";
 import { native } from "./native";
 import { SpriteBank } from "./sprites";
 
@@ -176,6 +176,11 @@ export class GameView {
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("Canvas is not available");
     this.ctx = ctx;
+    // Callouts are kept off each other by their real width, in the font they are drawn in.
+    this.fx.measure = (text, size, weight) => {
+      ctx.font = `${weight} ${size}px ${FONT}`;
+      return ctx.measureText(text).width;
+    };
   }
 
   // ---- Layout ------------------------------------------------------------
@@ -362,7 +367,8 @@ export class GameView {
           }
           const bv = this.bvs[e.slot];
           bv.numPop = 1;
-          this.fx.popup(`+${fmt(e.points)}`, b.x + 30, b.y - 44, e.gold ? "#ffd43b" : "#ffffff", e.gold ? 26 : 20);
+          // Off the box's shoulder, so that shipping the box a moment later has the space above it to itself.
+          this.fx.popup(`+${fmt(e.points)}`, b.x + 58, b.y - 40, e.gold ? "#ffd43b" : "#ffffff", e.gold ? 26 : 20);
           this.audio.sfx("boxed", 1 + Math.min(sim.streak, 30) * 0.012);
           if (e.gold) this.audio.sfx("gold");
           native.haptic(e.full ? "rigid" : "light");
@@ -426,7 +432,15 @@ export class GameView {
           const bv = this.bvs[e.slot];
           bv.ship = { t: 0, perfect: e.perfect, species: e.species };
           bv.hover = 0;
-          if (e.perfect) {
+          if (e.auto) {
+            // A Hippo Stomp ships every box at once, and the banner says so. One shout
+            // a box on top of that is a pile of words, so each box just shows its points,
+            // right where it stood.
+            this.fx.popup(`+${fmt(e.points)}`, b.x, b.y - 4, "#ffffff", 24, 1.2, false);
+            this.fx.burst(b.x, b.y - 10, 16, ["#ffd43b", "#ffffff", ...SPECIES_COLORS[e.species]], "star", 240, 8, 0.8);
+            this.audio.sfx("perfect");
+            native.haptic("success");
+          } else if (e.perfect) {
             this.fx.popup("PERFECT PACK!", b.x, b.y - 70, "#ffd43b", 24, 1.2);
             this.fx.popup(`+${fmt(e.points)}`, b.x, b.y - 44, "#ffffff", 24, 1.1);
             this.fx.burst(b.x, b.y - 10, 16, ["#ffd43b", "#ffffff", ...SPECIES_COLORS[e.species]], "star", 240, 8, 0.8);
@@ -1309,7 +1323,8 @@ export class GameView {
       const k = p.t / p.life;
       const pop = k < 0.15 ? 0.6 + (k / 0.15) * 0.5 : 1.1 - Math.min(0.1, (k - 0.15) * 0.5);
       ctx.globalAlpha = k > 0.7 ? 1 - (k - 0.7) / 0.3 : 1;
-      outlined(ctx, p.text, clamp(p.x, 70, STAGE_W - 70), p.y - k * 34, p.size * pop, p.color, INK, 700, p.size * 0.26);
+      const spot = popupAt(p);
+      outlined(ctx, p.text, spot.x, spot.y, p.size * pop, p.color, INK, 700, p.size * 0.26);
     }
     ctx.globalAlpha = 1;
   }
@@ -1326,9 +1341,9 @@ export class GameView {
       const outK = clamp((b.life - b.t) / 0.22, 0, 1);
       const sc = (0.5 + 0.5 * (1 - Math.pow(1 - inK, 3))) * (0.7 + 0.3 * outK);
       ctx.globalAlpha = Math.min(inK, outK);
-      const y = 138 - k * 8;
-      outlined(ctx, b.text, STAGE_W / 2, y, 46 * sc, "#ffffff", b.color, 700, 12);
-      if (b.sub) outlined(ctx, b.sub, STAGE_W / 2, y + 38 * sc, 20 * sc, "#ffffff", INK, 600, 5);
+      const y = BANNER.y - k * 8;
+      outlined(ctx, b.text, BANNER.x, y, BANNER.size * sc, "#ffffff", b.color, 700, 12);
+      if (b.sub) outlined(ctx, b.sub, BANNER.x, y + BANNER.subDrop * sc, BANNER.subSize * sc, "#ffffff", INK, 600, 5);
       ctx.globalAlpha = 1;
     }
 
