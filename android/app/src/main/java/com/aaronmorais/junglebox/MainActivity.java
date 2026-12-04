@@ -126,10 +126,8 @@ public class MainActivity extends Activity {
         // Even margins look right on a phone held sideways, whichever side the camera is on.
         float side = Math.max(left, right);
         String js = String.format(Locale.US,
-                "(function(){var s=document.documentElement&&document.documentElement.style;if(!s)return;"
-                        + "s.setProperty('--sl','%.1fpx');s.setProperty('--sr','%.1fpx');s.setProperty('--st','%.1fpx');s.setProperty('--sb','%.1fpx');"
-                        + "window.dispatchEvent(new Event('resize'));})()",
-                side, side, top, bottom);
+                "(function(){window.__jbInsets={l:%.1f,t:%.1f,r:%.1f,b:%.1f};window.dispatchEvent(new Event('resize'));})()",
+                side, top, side, bottom);
         web.evaluateJavascript(js, null);
     }
 

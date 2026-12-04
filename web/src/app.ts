@@ -85,6 +85,9 @@ export class App {
     window.addEventListener("orientationchange", () => window.setTimeout(relayout, 250));
     window.visualViewport?.addEventListener("resize", relayout);
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(relayout).observe(this.canvas);
+    window.setInterval(() => {
+      if (this.insetsGrew()) relayout();
+    }, 500);
     document.addEventListener("visibilitychange", () => {
       const visible = document.visibilityState === "visible";
       if (!visible && this.mode === "play") this.pause();
@@ -131,12 +134,48 @@ export class App {
     else if (screen === "howto") this.showHowTo(Number(this.params.get("page")) || 0);
   }
 
+  private safe: Insets = { l: 0, t: 0, r: 0, b: 0 };
+  private safeWide = true;
+
+  /**
+   * The parts of the screen to keep clear of (camera, rounded corners, home bar).
+   *
+   * Phones do not report these steadily. They can read small for a moment at
+   * launch, and shrink when the home bar hides itself, and every change would
+   * make the whole picture jump. So within one orientation the margins only
+   * ever grow, and both sides get the wider of the two.
+   */
   private insets(): Insets {
-    const probe = document.getElementById("safe-probe");
-    if (!probe) return { l: 0, t: 0, r: 0, b: 0 };
-    const cs = getComputedStyle(probe);
     const px = (v: string) => parseFloat(v) || 0;
-    return { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight), b: px(cs.paddingBottom) };
+    const probe = document.getElementById("safe-probe");
+    const cs = probe ? getComputedStyle(probe) : null;
+    // The Android shell reports the camera cut-out itself, through window.__jbInsets.
+    const host = (window as unknown as { __jbInsets?: Partial<Insets> }).__jbInsets ?? {};
+    const now: Insets = {
+      l: Math.max(cs ? px(cs.paddingLeft) : 0, host.l ?? 0),
+      t: Math.max(cs ? px(cs.paddingTop) : 0, host.t ?? 0),
+      r: Math.max(cs ? px(cs.paddingRight) : 0, host.r ?? 0),
+      b: Math.max(cs ? px(cs.paddingBottom) : 0, host.b ?? 0),
+    };
+    const wide = window.innerWidth >= window.innerHeight;
+    if (wide !== this.safeWide) {
+      this.safeWide = wide;
+      this.safe = { l: 0, t: 0, r: 0, b: 0 };
+    }
+    const s = this.safe;
+    s.l = Math.max(s.l, now.l);
+    s.t = Math.max(s.t, now.t);
+    s.r = Math.max(s.r, now.r);
+    s.b = Math.max(s.b, now.b);
+    if (wide) s.l = s.r = Math.max(s.l, s.r);
+    return { l: s.l, t: s.t, r: s.r, b: s.b };
+  }
+
+  /** True if the safe areas have grown since the last layout. They can change without the window resizing. */
+  private insetsGrew(): boolean {
+    const before = this.safe.l + this.safe.t + this.safe.r + this.safe.b;
+    const now = this.insets();
+    return now.l + now.t + now.r + now.b > before + 0.5;
   }
 
   private queueLayout(): void {
@@ -156,7 +195,13 @@ export class App {
     const h = box.height || window.innerHeight;
     const root = document.documentElement.style;
     root.setProperty("--vh", `${h / 100}px`);
-    const job = this.view.resize(w, h, this.insets());
+    const safe = this.insets();
+    // The menus use the same steadied margins as the game.
+    root.setProperty("--sl", `${safe.l}px`);
+    root.setProperty("--st", `${safe.t}px`);
+    root.setProperty("--sr", `${safe.r}px`);
+    root.setProperty("--sb", `${safe.b}px`);
+    const job = this.view.resize(w, h, safe);
     this.view.pageX = box.left;
     this.view.pageY = box.top;
     root.setProperty("--stage-x", `${this.view.ox}px`);
