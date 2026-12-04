@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The lime green of the 2012 TapA Studios splash. -->
+    <color name="splash_lime">#9CBE02</color>
+    <color name="icon_sky_top">#1B8FE0</color>
+    <color name="icon_sky_bottom">#9ADCFB</color>
+</resources>

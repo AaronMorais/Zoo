@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.JungleBox" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/splash_lime</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@color/splash_lime</item>
+        <item name="android:navigationBarColor">@color/splash_lime</item>
+        <!-- Android shows its own launch screen first. Paint it the same lime,
+             so it runs straight into the TapA Studios splash. -->
+        <item name="android:windowSplashScreenBackground">@color/splash_lime</item>
+    </style>
+</resources>

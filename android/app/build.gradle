@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The upload key lives outside the repo. The release build is signed only when
+// the build is told where it is (see .github/workflows/android.yml).
+def keystore = System.getenv('ANDROID_KEYSTORE_FILE')
+
+android {
+    namespace 'com.aaronmorais.junglebox'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.aaronmorais.junglebox'
+        minSdk 24
+        targetSdk 36
+        versionCode((System.getenv('VERSION_CODE') ?: '1').toInteger())
+        versionName '1.0.0'
+    }
+
+    signingConfigs {
+        upload {
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias(System.getenv('ANDROID_KEY_ALIAS') ?: 'upload')
+                keyPassword(System.getenv('ANDROID_KEY_PASSWORD') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD'))
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystore) {
+                signingConfig signingConfigs.upload
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}

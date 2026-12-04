@@ -17,3 +17,11 @@ writeFileSync(
   `${out}/icon-maskable.svg`,
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">${defs}${bg}<g transform="translate(512,512) scale(.76) translate(-512,-540)">${art}</g></svg>`,
 );
+// Android's adaptive icon is two layers: a background (a plain sky gradient,
+// drawn by Android) and this foreground, the penguin and its box on nothing.
+// Launchers crop to the middle two thirds, so the art is drawn small.
+const figure = rest.slice(rest.indexOf('<ellipse cx="512" cy="934"'));
+writeFileSync(
+  `${out}/icon-foreground.svg`,
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">${defs}<g transform="translate(512,512) scale(.58) translate(-512,-548)">${figure}</g></svg>`,
+);

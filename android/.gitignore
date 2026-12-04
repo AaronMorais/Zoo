@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+local.properties
+# The built web game, copied in by build-web.sh.
+app/src/main/assets/play/
+*.keystore
+*.jks

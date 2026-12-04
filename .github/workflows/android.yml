@@ -1,0 +1,135 @@
+name: Android app
+on:
+  push:
+    branches: [master]
+    paths:
+      - "android/**"
+      - "web/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+env:
+  PACKAGE: com.aaronmorais.junglebox
+
+jobs:
+  # Builds the app, publishes the installable APK on the "android" release,
+  # and, once the upload key is set up (see README.md), the signed bundle
+  # that Google Play wants.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Build the web game into the app
+        run: sh android/build-web.sh
+      - name: Build the APK
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          gradle --no-daemon --console=plain :app:assembleDebug
+          ls -la app/build/outputs/apk/debug/
+          mkdir -p "$RUNNER_TEMP/out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/out/JungleBox.apk"
+      - name: Build the signed bundle for Google Play
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::notice::No upload key yet (ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD), so no Play bundle this time. See README.md."
+            exit 0
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/upload.jks" gradle --no-daemon --console=plain :app:bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/JungleBox.aab"
+          rm -f "$RUNNER_TEMP/upload.jks"
+      - name: Publish on the "android" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android >/dev/null 2>&1 || gh release create android --title "Jungle Box for Android" --notes "The newest Android build of Jungle Box. JungleBox.apk installs straight onto a phone. JungleBox.aab, when present, is the signed bundle for Google Play."
+          gh release upload android "$RUNNER_TEMP"/out/* --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: junglebox-android
+          path: ${{ runner.temp }}/out/
+
+  # Runs the APK in an emulator and saves pictures of it to the ci-screens-android
+  # branch, so the app can be checked without a phone.
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: junglebox-android
+          path: out
+      - name: Let the emulator use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run it and take pictures
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            mkdir -p shots
+            adb install -r out/JungleBox.apk
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 1
+            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity
+            sleep 12
+            adb exec-out screencap -p > shots/1-title.png
+            adb shell am force-stop com.aaronmorais.junglebox
+            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "demo=show\&seed=2\&depot=classic\&ff=144.5\&stop=146.5\&carry=1"
+            sleep 12
+            adb exec-out screencap -p > shots/2-jungle-depot.png
+            adb shell am force-stop com.aaronmorais.junglebox
+            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "demo=show\&seed=3\&depot=twin\&ff=103.5\&stop=105.5\&carry=1"
+            sleep 12
+            adb exec-out screencap -p > shots/3-twin-lanes.png
+            adb shell am force-stop com.aaronmorais.junglebox
+            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "demo=show\&seed=2\&depot=bend\&ff=212\&stop=214\&carry=1"
+            sleep 12
+            adb exec-out screencap -p > shots/4-big-bend.png
+            adb shell am force-stop com.aaronmorais.junglebox
+            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "screen=hats\&xp=5200\&hat=tophat\&still=1"
+            sleep 10
+            adb exec-out screencap -p > shots/5-hats.png
+            adb logcat -d -s chromium:V AndroidRuntime:E | tail -n 60 > shots/log.txt || true
+            ls -la shots
+      - name: Publish pictures to the ci-screens-android branch
+        if: always()
+        run: |
+          cd shots 2>/dev/null || exit 0
+          git init -q -b ci-screens-android
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "Jungle Box for Android, pictures from run ${{ github.run_number }} (${{ github.sha }})" > README.md
+          git add -A
+          git commit -qm "Jungle Box for Android pictures, run ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-screens-android

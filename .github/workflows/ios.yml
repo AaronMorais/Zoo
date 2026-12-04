@@ -95,13 +95,18 @@ jobs:
             H=$(sips -g pixelHeight "$f" | awk '/pixelHeight/{print $2}')
             if [ "$H" -gt "$W" ]; then sips -r 270 "$f" >/dev/null; fi
           done
+          # A run that was stopped early has nothing worth showing. Leave the last good set alone.
+          ls *.png >/dev/null 2>&1 || { echo "No screenshots this run."; exit 0; }
           git init -q -b ci-screens
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           echo "Jungle Box screenshots from run ${{ github.run_number }} (${{ github.sha }})" > README.md
           git add -A
           git commit -qm "Jungle Box screenshots, run ${{ github.run_number }}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-screens
+          for try in 1 2 3 4; do
+            git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-screens && break
+            sleep 8
+          done
 
   # Only when asked for, and only once the App Store Connect key is set up (see README.md).
   prepare:

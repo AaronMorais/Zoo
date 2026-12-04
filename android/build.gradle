@@ -1,0 +1,5 @@
+// Jungle Box for Android: a small shell around the same web game the iPhone
+// app and the website run. See app/.
+plugins {
+    id 'com.android.application' version '8.11.1' apply false
+}

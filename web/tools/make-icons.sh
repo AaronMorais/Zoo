@@ -16,5 +16,13 @@ import sys
 im = Image.open('$TMP/icon-1024.png').convert('RGB')
 im.save('../ios/JungleBox/Assets.xcassets/AppIcon.appiconset/icon-1024.png', optimize=True)
 "
+# Android: the old square icon at each density, and the adaptive icon's foreground.
+RES=../android/app/src/main/res
+for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+  d=${pair%%:*}; s=${pair##*:}
+  mkdir -p "$RES/mipmap-$d"
+  rsvg-convert -w $s -h $s "$TMP/icon.svg" -o "$RES/mipmap-$d/ic_launcher.png"
+done
+rsvg-convert -w 432 -h 432 "$TMP/icon-foreground.svg" -o "$RES/mipmap-xxxhdpi/ic_launcher_foreground.png"
 rm -rf "$TMP"
 echo "icons written"

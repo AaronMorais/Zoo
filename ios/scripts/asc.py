@@ -291,8 +291,8 @@ def listing():
     detail = {"demoAccountRequired": False, "notes": text["reviewNotes"]}
     code, r = req("GET", "/appStoreVersions/%s/appStoreReviewDetail" % vid)
     if code == 200 and r.get("data"):
-        rid = r["data"]["id"]
-        code, r = req("PATCH", "/appStoreReviewDetails/%s" % rid, {"data": {"type": "appStoreReviewDetails", "id": rid, "attributes": detail}})
+        # Already there, with the contact details typed in by hand. Leave it be.
+        code, r = 200, {}
     else:
         code, r = req("POST", "/appStoreReviewDetails", {"data": {"type": "appStoreReviewDetails", "attributes": detail,
                       "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}}}}})

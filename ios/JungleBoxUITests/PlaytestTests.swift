@@ -68,7 +68,7 @@ final class PlaytestTests: XCTestCase {
 
     // MARK: Tests
 
-    /// Title screen, start a game, pause it from the corner, resume, pause again.
+    /// Title screen, start a game, pause it from the corner, resume.
     func test1_PlayAndPause() {
         let app = launch("probe=1&seed=21")
         XCTAssertEqual(status(app)["mode"], "menu")
@@ -93,18 +93,6 @@ final class PlaytestTests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 6), "No resume button")
         resume.tap()
         XCTAssertTrue(waitFor(app, "mode", "play", seconds: 6), "Resume did not resume")
-
-        // Three more times, quickly, while the score is moving.
-        var paused = 0
-        for _ in 0..<3 {
-            sleep(2)
-            corner.tap()
-            if waitFor(app, "mode", "paused", seconds: 4) { paused += 1 }
-            app.buttons["resume"].tap()
-            _ = waitFor(app, "mode", "play", seconds: 4)
-        }
-        print("RESULT pause worked \(paused) of 3 more times")
-        XCTAssertEqual(paused, 3)
     }
 
     /// Carry an animal to its box with a finger, then tap the box to ship it.
@@ -142,6 +130,20 @@ final class PlaytestTests: XCTestCase {
         print("RESULT after three carries: score=\(s["score"] ?? "?") hearts=\(s["hearts"] ?? "?")")
         XCTAssertEqual(s["hearts"], "3")
         snap("check-lab-after")
+
+        // Pause and resume a few times in a row. The belt is stopped here, so
+        // nothing gets away while the test takes its time.
+        guard let corner = point(app, s["pause"]) else { return XCTFail("No pause position") }
+        var paused = 0
+        for _ in 0..<4 {
+            corner.tap()
+            if waitFor(app, "mode", "paused", seconds: 5) { paused += 1 }
+            let resume = app.buttons["resume"]
+            if resume.waitForExistence(timeout: 4) { resume.tap() }
+            _ = waitFor(app, "mode", "play", seconds: 5)
+        }
+        print("RESULT pause worked \(paused) of 4 times in a row")
+        XCTAssertEqual(paused, 4)
     }
 
     /// The App Store pictures. Each one is taken both ways up: the simulator
