@@ -1,8 +1,11 @@
 # Rebuilds the 2012 TapA Studios splash for today's wide screens.
-#   python3 tools/make-splash.py <the 2012 Default@2x.png> static/tapa-splash.jpg site/tapa-logo.jpg
+#   python3 tools/make-splash.py <the 2012 Default@2x.png> ../ios/JungleBox/Assets.xcassets/Splash.imageset/tapa-splash.jpg static/tapa-logo.jpg
 # The 2012 picture is on the legacy-2014 branch, at Zoo/Zoo/Resources/Default@2x.png.
 # The hand drawing is lifted off its lime paper as a multiply layer, then laid
 # on a fresh, wider sheet with the same paper colour, grid and vignette.
+# The first picture is the whole sheet, which the iPhone app shows while it starts.
+# The second is the drawing alone. The game in a browser and the website lay it
+# over lime paper drawn in CSS (see #boot in static/style.css).
 import sys, os
 import numpy as np
 from PIL import Image, ImageFilter

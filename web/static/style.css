@@ -266,8 +266,20 @@ svg { display: block; }
 @keyframes turn { 0%, 20% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
 @media (orientation: portrait) and (max-width: 820px) and (pointer: coarse) { #rotate { display: flex; } }
 
-/* The 2012 TapA Studios splash, exactly where it always was: first. */
-#boot { position: fixed; inset: 0; z-index: 60; background: #9cbe02 url("tapa-splash.jpg") center / cover no-repeat; transition: opacity .45s; }
+/* The 2012 TapA Studios splash, exactly where it always was: first. The lime graph
+   paper is drawn here, so it is sharp on a screen of any size or shape, and the
+   marker drawing is laid on it at about the size it had on a phone. One picture
+   stretched to cover a desktop window came out three times too big, and soft. */
+#boot {
+  position: fixed; inset: 0; z-index: 60; transition: opacity .45s;
+  background:
+    url("tapa-logo.jpg") center / min(72vw, 104vh, max(600px, 28vw)) auto no-repeat,
+    radial-gradient(ellipse 50% 77.5% at center, rgba(0,0,0,0) 0%, rgba(0,0,0,.03) 45%, rgba(0,0,0,.1) 60%, rgba(0,0,0,.25) 76%, rgba(0,0,0,.39) 88%, rgba(0,0,0,.48) 100%, rgba(0,0,0,.68) 116%, rgba(0,0,0,.8) 130%),
+    linear-gradient(rgba(0,0,0,.05) 1px, transparent 1px) center / 12px 12px,
+    linear-gradient(90deg, rgba(0,0,0,.05) 1px, transparent 1px) center / 12px 12px,
+    #cefa03;
+  background-blend-mode: multiply, normal, normal, normal, normal;
+}
 #boot.gone { opacity: 0; pointer-events: none; }
 
 /* ---- Desktop niceties ------------------------------------------------------------------ */
