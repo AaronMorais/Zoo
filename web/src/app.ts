@@ -25,6 +25,7 @@ import { GameEvent, GameSim } from "./core/sim";
 import { ICON, logoSvg, portrait } from "./art/ui";
 import { boxOpenSvg, heartSvg } from "./art/props";
 import { GameAudio } from "./game/audio";
+import { DragRecorder } from "./game/dragrec";
 import { native } from "./game/native";
 import { SpriteBank } from "./game/sprites";
 import { GameView, Insets } from "./game/view";
@@ -49,8 +50,11 @@ export class App {
   private needsDraw = true;
   /** Fingers and mice on the stage, by pointer id. */
   private fingers = new Map<number, Glide>();
-  /** How steadily each kind of pointer reports. A mouse is allowed more smoothing: its pointer is hidden while it carries. */
-  private paces: Record<string, Pace> = { mouse: new Pace(34, 5), touch: new Pace(20), pen: new Pace(20) };
+  /** What has been learned about how each kind of pointer reports. See core/glide.ts. */
+  private paces: Record<string, Pace> = { mouse: new Pace(), touch: new Pace(), pen: new Pace() };
+  /** With ?rec=1: a record of how each carry went, for tuning on a real machine. See game/dragrec.ts. */
+  rec: { summary(): Record<string, unknown>; clear(): void } | null = null;
+  private dragRec: DragRecorder | null = null;
   /** True while the title screen is the one showing. */
   private atHome = false;
   private layoutQueued = false;
@@ -128,6 +132,11 @@ export class App {
     }, hold);
 
     // Switches for the automated playtests and screenshots. Players never see these.
+    if (this.params.has("rec")) {
+      const rec = (this.dragRec = new DragRecorder());
+      this.rec = { summary: () => rec.summary(this.paces), clear: () => rec.clear() };
+    }
+    if (this.params.has("lead")) for (const pace of Object.values(this.paces)) pace.lead = Number(this.params.get("lead")) || 0;
     if (this.params.has("still")) document.documentElement.classList.add("still");
     if (this.params.has("probe")) this.startProbe();
     const demo = this.params.get("demo");
@@ -321,8 +330,18 @@ export class App {
         }
         return;
       }
-      // Only note where it is. frame() moves the animal, once per frame.
-      finger.aim(p.x, p.y);
+      // Only note where it is. frame() moves the animal, once per frame. Browsers
+      // that bundle several reports into one event hand over each of them.
+      this.dragRec?.report();
+      const bundle = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+      if (bundle.length > 1) {
+        for (const part of bundle) {
+          const q = this.view.toStage(part.clientX, part.clientY);
+          finger.aim(q.x, q.y, part.timeStamp);
+        }
+      } else {
+        finger.aim(p.x, p.y, e.timeStamp);
+      }
     });
     const up = (e: PointerEvent) => {
       const finger = fingers.get(e.pointerId);
@@ -383,13 +402,18 @@ export class App {
     const still = sim !== null && this.stopAt > 0 && sim.time >= this.stopAt;
     const running = sim !== null && !still && (this.mode === "play" || this.mode === "ending");
     if (sim && running && this.fingers.size > 0) {
-      // Carried animals move here, once a frame, rather than whenever the
-      // pointer happens to report. See core/glide.ts.
+      // Carried animals move here, once a frame, so that they keep moving on
+      // frames where the pointer did not report. See core/glide.ts.
       const ms = Math.min(raw * 1000, 50);
       for (const [id, finger] of this.fingers) {
         finger.step(now, ms);
         sim.touchMove(id, finger);
       }
+    }
+    if (this.dragRec && sim && running) {
+      let carrying: Glide | undefined;
+      for (const a of sim.animals) if (a.held && !carrying) carrying = this.fingers.get(a.touch);
+      this.dragRec.frame(now, carrying, carrying?.real);
     }
     if (sim && running) {
       this.acc += dt;
