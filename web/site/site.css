@@ -205,7 +205,6 @@ a:focus-visible, .btn:focus-visible { outline: 4px solid #fff; outline-offset: 4
 .studio h2 { color: var(--ink); }
 .studio-text p { max-width: 26em; margin-top: 12px; font-size: 20px; line-height: 1.4; }
 .team { display: grid; grid-template-columns: repeat(2, max-content); gap: 4px 34px; margin-top: 20px; font-weight: 700; font-size: 22px; }
-.studio-text .aside { margin-top: 22px; font-size: 16px; opacity: .8; }
 
 /* ---- Foot: the belt itself ---- */
 
