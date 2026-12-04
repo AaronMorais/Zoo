@@ -1,7 +1,7 @@
 // Draws the game and gives it its feel. The sim says what happened; this
 // file decides how it looks, sounds and feels in the hand.
 
-import { DepotDef, POWER_INFO, Rider, STREAK_WORDS, Species, ThemeId } from "../core/defs";
+import { DepotDef, POWER_INFO, Rider, STREAK_WORDS, Species, TUNING, ThemeId, streakMultiplier } from "../core/defs";
 import { BeltPath, STAGE_H, STAGE_W, Vec2, clamp, lerp } from "../core/geom";
 import { fmt } from "../core/profile";
 import { Animal, GameEvent, GameSim } from "../core/sim";
@@ -98,6 +98,12 @@ interface AnimalView {
   blend: number;
   fromX: number;
   fromY: number;
+  /** Just picked up: how far the drawing still is from the finger. Shrinks to nothing in a blink. */
+  offX: number;
+  offY: number;
+  /** Which way it swings as it is carried, from how fast the finger is moving. */
+  swing: number;
+  seen: number;
 }
 
 interface BoxView {
@@ -146,6 +152,21 @@ export class GameView {
   private alarm = 0;
   private time = 0;
   private spritePx = 0;
+  private stamp = 0;
+  /** How far ahead of the sim the belt is drawn this frame, in stage units. */
+  private lead = 0;
+  /** Where the canvas sits on the page. */
+  pageX = 0;
+  pageY = 0;
+  /** The whole-canvas pixel budget. Past this the picture is drawn a little softer rather than slower. */
+  pixelBudget = 6_000_000;
+  /** No pause button while the game plays itself. */
+  demo = false;
+  /** The frame rate readout from the hidden menu. Empty when it is off. */
+  meterText = "";
+  private hud = { score: -1, multPop: 0, lostAt: -1, lostT: 0, gainT: 0, hearts: -1 };
+  private tip: { text: string; t: number; life: number } | null = null;
+  private edges = new Map<string, HTMLCanvasElement>();
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -163,14 +184,17 @@ export class GameView {
   resize(cssW: number, cssH: number, safe: Insets): Promise<void> {
     this.cssW = cssW;
     this.cssH = cssH;
-    this.dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
+    const fit = Math.sqrt(this.pixelBudget / Math.max(1, cssW * cssH));
+    this.dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, this.maxDpr, fit));
     const w = Math.max(1, Math.round(cssW * this.dpr));
     const h = Math.max(1, Math.round(cssH * this.dpr));
     if (this.canvas.width !== w) this.canvas.width = w;
     if (this.canvas.height !== h) this.canvas.height = h;
     const availW = Math.max(100, cssW - safe.l - safe.r);
     const availH = Math.max(50, cssH - safe.t - safe.b);
-    this.scale = Math.min(availW / STAGE_W, availH / STAGE_H, 2.4);
+    // The belt's hatches poke 20 units past each side of the stage. A phone's
+    // safe areas leave room for them. A plain window has to make some.
+    this.scale = Math.min(availW / STAGE_W, cssW / (STAGE_W + 40), availH / STAGE_H, 2.4);
     this.ox = safe.l + (availW - STAGE_W * this.scale) / 2;
     this.oy = safe.t + (availH - STAGE_H * this.scale) / 2;
     this.bg = null;
@@ -184,12 +208,26 @@ export class GameView {
 
   /** Converts a point on the page to stage units. */
   toStage(clientX: number, clientY: number): Vec2 {
-    return { x: (clientX - this.ox) / this.scale, y: (clientY - this.oy) / this.scale };
+    return { x: (clientX - this.pageX - this.ox) / this.scale, y: (clientY - this.pageY - this.oy) / this.scale };
   }
 
   /** Where a stage point is on the page, for the HTML layer. */
   toPage(x: number, y: number): Vec2 {
-    return { x: this.ox + x * this.scale, y: this.oy + y * this.scale };
+    return { x: this.pageX + this.ox + x * this.scale, y: this.pageY + this.oy + y * this.scale };
+  }
+
+  /** True if a touch at this stage point is on the pause button. The corner is generous. */
+  hitPause(p: Vec2): boolean {
+    return !this.demo && p.x < 56 && p.y < 54;
+  }
+
+  /** A one-line hint that slides in under the HUD. */
+  showTip(text: string, seconds = 4.6): void {
+    this.tip = { text, t: 0, life: seconds };
+  }
+
+  hideTip(): void {
+    if (this.tip && this.tip.t < this.tip.life - 0.25) this.tip.t = this.tip.life - 0.25;
   }
 
   // ---- Lifecycle ---------------------------------------------------------
@@ -210,6 +248,8 @@ export class GameView {
       burst: 0,
     }));
     this.fx.clear();
+    this.hud = { score: -1, multPop: 0, lostAt: -1, lostT: 0, gainT: 0, hearts: sim.hearts };
+    this.tip = null;
     this.count = null;
     this.frost = 0;
     this.gold = 0;
@@ -248,6 +288,10 @@ export class GameView {
       blend: 0,
       fromX: a.x,
       fromY: a.y,
+      offX: 0,
+      offY: 0,
+      swing: 0,
+      seen: 0,
     };
   }
 
@@ -279,6 +323,12 @@ export class GameView {
         case "grab": {
           const v = this.avs.get(e.id);
           if (v) {
+            const a = sim.animals.find((x) => x.id === e.id);
+            if (a && !v.held) {
+              // Start from where it was drawn, so the pick-up is a quick hop and not a jump cut.
+              v.offX = v.x - a.x;
+              v.offY = v.y - a.y;
+            }
             v.held = true;
             this.audio.sfx("grab", 1, v.rider);
           }
@@ -404,6 +454,7 @@ export class GameView {
           this.audio.sfx("empty");
           break;
         case "heartLost":
+          this.hud.lostT = 0.5;
           this.fx.shake = 9;
           this.fx.flash = 1;
           this.fx.flashColor = "240,62,62";
@@ -411,12 +462,14 @@ export class GameView {
           native.haptic("error");
           break;
         case "heartGained":
+          this.hud.gainT = 0.45;
           this.fx.burst(STAGE_W / 2, 150, 14, ["#f03e3e", "#ff8787", "#ffffff"], "heart", 220, 13, 1, 200);
           this.audio.sfx("heartGain");
           native.haptic("success");
           break;
         case "streak":
           if (e.up) {
+            this.hud.multPop = 0.35;
             this.fx.show(STREAK_WORDS[e.mult - 1] ?? "", `x${e.mult} MULTIPLIER`, "#f08c00", 1.1);
             this.audio.sfx("streakUp", 1 + (e.mult - 2) * 0.12);
             native.haptic("medium");
@@ -452,7 +505,12 @@ export class GameView {
 
   // ---- Per-frame update ----------------------------------------------------
 
-  update(dt: number): void {
+  /**
+   * `lead` is the slice of time the sim has not caught up on yet (it moves in
+   * fixed steps). Belt riders are drawn that much further along, so they glide
+   * at any frame rate.
+   */
+  update(dt: number, lead = 0): void {
     const sim = this.sim;
     this.time += dt;
     this.fx.update(dt);
@@ -462,43 +520,71 @@ export class GameView {
     }
     if (!sim) return;
 
+    const hud = this.hud;
+    if (hud.score < 0) hud.score = sim.score;
+    else if (hud.score !== sim.score) {
+      // Roll the score up rather than snapping, so big payouts feel big.
+      const gap = sim.score - hud.score;
+      hud.score = Math.abs(gap) < 3 ? sim.score : Math.round(hud.score + gap * Math.min(1, dt * 13) + Math.sign(gap));
+      if ((gap > 0 && hud.score > sim.score) || (gap < 0 && hud.score < sim.score)) hud.score = sim.score;
+    }
+    hud.multPop = Math.max(0, hud.multPop - dt);
+    hud.lostT = Math.max(0, hud.lostT - dt);
+    hud.gainT = Math.max(0, hud.gainT - dt);
+    hud.hearts = sim.hearts;
+    if (this.tip) {
+      this.tip.t += dt;
+      if (this.tip.t >= this.tip.life) this.tip = null;
+    }
+
     this.tread += sim.speed * dt;
     this.frost = lerp(this.frost, sim.freeze > 0 ? 1 : 0, Math.min(1, dt * 6));
     this.gold = lerp(this.gold, sim.roar > 0 ? 1 : 0, Math.min(1, dt * 6));
 
     // Follow the sim's animals.
     let alarm = 0;
-    const seen = new Set<number>();
+    const stamp = ++this.stamp;
+    this.lead = sim.over ? 0 : sim.speed * lead;
     for (const a of sim.animals) {
-      seen.add(a.id);
       let v = this.avs.get(a.id);
       if (!v) {
         v = this.makeView(a);
         this.avs.set(a.id, v);
       }
+      v.seen = stamp;
       v.age += dt;
       v.held = a.held;
       v.overdue = a.overdue;
-      if (a.held) {
-        // A held animal trails the finger by a hair, which reads as weight.
-        const follow = 1 - Math.pow(0.0001, dt * 3.2);
-        v.x = lerp(v.x, a.x, follow);
-        v.y = lerp(v.y, a.y, follow);
-        v.blend = 0;
-      } else if (v.blend > 0) {
-        // Just let go: glide from where it was dropped back onto its seat.
-        v.blend = Math.max(0, v.blend - dt / 0.16);
-        const k = v.blend * v.blend;
-        v.x = lerp(a.x, v.fromX, k);
-        v.y = lerp(a.y, v.fromY, k);
-      } else {
-        // On the belt the drawing sits exactly where the sim says, so touches land true.
-        v.x = a.x;
-        v.y = a.y;
-      }
-      v.lift = lerp(v.lift, a.held ? 1 : 0, Math.min(1, dt * 18));
-      v.hop = Math.max(0, v.hop - dt * 4);
       const path = sim.paths[a.belt];
+      if (a.held) {
+        // In the hand it goes exactly where the finger goes. Weight is shown by
+        // the swing, never by lagging behind.
+        const k = Math.pow(0.5, dt / 0.028);
+        v.offX *= k;
+        v.offY *= k;
+        const nx = a.x + v.offX;
+        const ny = a.y + v.offY;
+        const vx = dt > 0 ? (nx - v.x) / dt : 0;
+        v.swing = lerp(v.swing, clamp(-vx / 1400, -0.38, 0.38), Math.min(1, dt * 14));
+        v.x = nx;
+        v.y = ny;
+        v.blend = 0;
+      } else {
+        v.swing = 0;
+        const seat = this.lead > 0 && !a.overdue ? path.pointAt(Math.min(path.length, a.s + this.lead)) : a;
+        if (v.blend > 0) {
+          // Just let go: glide from where it was dropped back onto its seat.
+          v.blend = Math.max(0, v.blend - dt / 0.16);
+          const k = v.blend * v.blend;
+          v.x = lerp(seat.x, v.fromX, k);
+          v.y = lerp(seat.y, v.fromY, k);
+        } else {
+          v.x = seat.x;
+          v.y = seat.y;
+        }
+      }
+      v.lift = lerp(v.lift, a.held ? 1 : 0, Math.min(1, dt * 22));
+      v.hop = Math.max(0, v.hop - dt * 4);
       const left = path.length - a.s;
       v.scared = !a.held && a.rider !== "pig" && !a.gold && left < 150;
       if (v.scared) alarm = Math.max(alarm, 1 - left / 150);
@@ -510,10 +596,12 @@ export class GameView {
         tx = end.x - v.x;
         ty = end.y - v.y;
       } else if (a.rider !== "pig") {
-        const home = sim.boxes.find((b) => b.species === a.rider);
-        if (home) {
-          tx = home.x - v.x;
-          ty = home.y - v.y;
+        for (const b of sim.boxes) {
+          if (b.species === a.rider) {
+            tx = b.x - v.x;
+            ty = b.y - v.y;
+            break;
+          }
         }
       } else {
         const d = path.tangentAt(a.s);
@@ -562,8 +650,8 @@ export class GameView {
         });
       }
     }
-    for (const id of Array.from(this.avs.keys())) {
-      if (!seen.has(id)) this.avs.delete(id);
+    if (this.avs.size > sim.animals.length) {
+      for (const [id, v] of this.avs) if (v.seen !== stamp) this.avs.delete(id);
     }
     this.alarm = lerp(this.alarm, alarm, Math.min(1, dt * 8));
 
@@ -583,23 +671,25 @@ export class GameView {
     this.outs = this.outs.filter((v) => v.out !== null && v.out.t < v.out.dur);
 
     // Boxes.
-    const hovered = new Set<number>();
-    for (const a of sim.animals) if (a.held && a.hover >= 0) hovered.add(a.hover);
-    sim.boxes.forEach((b, i) => {
+    for (let i = 0; i < sim.boxes.length; i++) {
+      const b = sim.boxes[i];
       const bv = this.bvs[i];
+      let hovered = false;
+      for (const a of sim.animals) if (a.held && a.hover === i) hovered = true;
       bv.bounce = Math.max(0, bv.bounce - dt * 4.5);
       bv.shake = Math.max(0, bv.shake - dt * 3);
       bv.numPop = Math.max(0, bv.numPop - dt * 5);
       bv.burst = Math.max(0, bv.burst - dt * 3);
-      bv.hover = lerp(bv.hover, hovered.has(i) ? 1 : 0, Math.min(1, dt * 16));
+      bv.hover = lerp(bv.hover, hovered ? 1 : 0, Math.min(1, dt * 20));
       if (bv.ship) {
         bv.ship.t += dt;
         if (bv.ship.t > 0.6) bv.ship = null;
       }
       // The number changes when the animal lands, not while it is still in the air.
-      const landing = this.outs.some((v) => v.out !== null && v.out.kind === "box" && v.out.slot === i);
+      let landing = false;
+      for (const v of this.outs) if (v.out !== null && v.out.kind === "box" && v.out.slot === i) landing = true;
       if (b.swap === 0 && !landing) bv.shown = b.capacity - b.count;
-    });
+    }
   }
 
   // ---- Drawing -------------------------------------------------------------
@@ -622,7 +712,8 @@ export class GameView {
     // Empty seats of held animals.
     for (const a of sim.animals) {
       if (a.held && !a.overdue) {
-        const p = sim.paths[a.belt].pointAt(a.s);
+        const path = sim.paths[a.belt];
+        const p = path.pointAt(Math.min(path.length, a.s + this.lead));
         ctx.save();
         ctx.setLineDash([7, 7]);
         ctx.lineDashOffset = -this.time * 30;
@@ -651,6 +742,181 @@ export class GameView {
 
     this.drawFx(ctx);
     this.drawOverlays(ctx);
+    ctx.setTransform(s, 0, 0, s, this.ox * this.dpr, this.oy * this.dpr);
+    this.drawHud(ctx, sim);
+  }
+
+  // ---- HUD ---------------------------------------------------------------
+  // Drawn on the canvas, not in HTML: while a round is on, nothing else on the
+  // page changes, which keeps phone browsers smooth and their taps honest.
+
+  private drawHud(ctx: CanvasRenderingContext2D, sim: GameSim): void {
+    const dark = THEMES[this.theme].dark;
+    const hud = this.hud;
+    const FONT = `Fredoka, "Arial Rounded MT Bold", "Helvetica Neue", Arial, sans-serif`;
+    ctx.lineJoin = "round";
+    ctx.textBaseline = "middle";
+
+    let x = 10;
+    if (!this.demo) {
+      // Pause button.
+      ctx.fillStyle = "rgba(29,26,43,.8)";
+      ctx.beginPath();
+      ctx.arc(29, 28, 19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(29, 25, 17.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = INK;
+      roundRect(ctx, 22.4, 17.5, 4.6, 15, 1.4);
+      ctx.fill();
+      roundRect(ctx, 31, 17.5, 4.6, 15, 1.4);
+      ctx.fill();
+      x = 58;
+    }
+
+    // Score.
+    const scoreText = fmt(Math.max(0, hud.score));
+    ctx.font = `700 34px ${FONT}`;
+    ctx.textAlign = "left";
+    if (dark) {
+      ctx.fillStyle = "rgba(0,0,0,.45)";
+      ctx.fillText(scoreText, x, 29);
+      ctx.fillStyle = "#ffffff";
+    } else {
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = "rgba(255,255,255,.9)";
+      ctx.strokeText(scoreText, x, 27);
+      ctx.fillStyle = INK;
+    }
+    ctx.fillText(scoreText, x, 27);
+    x += Math.max(30, ctx.measureText(scoreText).width) + 9;
+
+    // Streak multiplier with its progress bar.
+    const tier = streakMultiplier(sim.streak);
+    const tiers = TUNING.streakTiers;
+    const lo = tiers[tier - 1];
+    const hi = tier < tiers.length ? tiers[tier] : lo;
+    const frac = hi > lo ? clamp((sim.streak - lo) / (hi - lo), 0, 1) : 1;
+    const multText = `x${sim.mult}`;
+    ctx.font = `700 16px ${FONT}`;
+    const mw = ctx.measureText(multText).width;
+    const pw = 8 + mw + 5 + 34 + 9;
+    const pop = hud.multPop > 0 ? 1 + 0.35 * Math.sin(Math.pow(1 - hud.multPop / 0.35, 0.7) * Math.PI) : 1;
+    ctx.save();
+    ctx.translate(x + pw / 2, 26);
+    ctx.scale(pop, pop);
+    ctx.fillStyle = [INK, "#2f9e44", "#1c7ed6", "#c2409f", "#e8590c"][Math.min(5, tier) - 1];
+    roundRect(ctx, -pw / 2, -13, pw, 26, 13);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(multText, -pw / 2 + 8, 1);
+    ctx.fillStyle = "rgba(255,255,255,.25)";
+    roundRect(ctx, -pw / 2 + 8 + mw + 5, -3, 34, 6, 3);
+    ctx.fill();
+    if (frac > 0.02) {
+      ctx.fillStyle = "#fcc419";
+      roundRect(ctx, -pw / 2 + 8 + mw + 5, -3, Math.max(6, 34 * frac), 6, 3);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Round, and any power-up that is running.
+    const pills: { text: string; bg: string; fg: string; snow?: boolean }[] = [{ text: sim.round > 0 ? `round ${sim.round}` : "get ready", bg: "rgba(255,255,255,.92)", fg: "#6b2d5c" }];
+    if (sim.freeze > 0) pills.push({ text: String(Math.ceil(sim.freeze)), bg: "#1c7ed6", fg: "#ffffff", snow: true });
+    if (sim.roar > 0) pills.push({ text: `2x  ${Math.ceil(sim.roar)}`, bg: "#f08c00", fg: "#ffffff" });
+    ctx.font = `700 14px ${FONT}`;
+    let total = -6;
+    const widths: number[] = [];
+    for (const pill of pills) {
+      const w = 24 + ctx.measureText(pill.text).width + (pill.snow ? 20 : 0);
+      widths.push(w);
+      total += w + 6;
+    }
+    let px = STAGE_W / 2 - total / 2;
+    for (let i = 0; i < pills.length; i++) {
+      const pill = pills[i];
+      const w = widths[i];
+      ctx.fillStyle = pill.bg;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.5;
+      roundRect(ctx, px, 11, w, 26, 13);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pill.fg;
+      let tx = px + 12;
+      if (pill.snow) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        for (let a = 0; a < 3; a++) {
+          const ang = (a * Math.PI) / 3 + Math.PI / 2;
+          ctx.moveTo(tx + 7 + Math.cos(ang) * 7, 24 + Math.sin(ang) * 7);
+          ctx.lineTo(tx + 7 - Math.cos(ang) * 7, 24 - Math.sin(ang) * 7);
+        }
+        ctx.stroke();
+        ctx.lineCap = "butt";
+        tx += 20;
+      }
+      ctx.fillText(pill.text, tx, 25);
+      px += w + 6;
+    }
+
+    // Hearts, filled from the right.
+    const slots = Math.max(TUNING.hearts, sim.hearts);
+    for (let i = 0; i < slots; i++) {
+      const full = i >= slots - sim.hearts;
+      const cx = STAGE_W - 10 - (slots - i) * 35 + 3 + 16;
+      let sc = 1;
+      let rot = 0;
+      if (hud.lostT > 0 && i === slots - sim.hearts - 1) {
+        const t = 1 - hud.lostT / 0.5;
+        sc = t < 0.6 ? lerp(1.5, 0.8, t / 0.6) : lerp(0.8, 1, (t - 0.6) / 0.4);
+        rot = t < 0.6 ? lerp(-0.2, 0.14, t / 0.6) : lerp(0.14, 0, (t - 0.6) / 0.4);
+      } else if (hud.gainT > 0 && i === slots - sim.hearts) {
+        sc = 1 + 0.35 * Math.sin((1 - hud.gainT / 0.45) * Math.PI);
+      }
+      this.sprites.draw(ctx, full ? "heart:1" : "heart:0", cx, 24, 32 * sc, rot ? { rot } : undefined);
+    }
+
+    // A hint, when there is one.
+    const tip = this.tip;
+    if (tip) {
+      const inK = clamp(tip.t / 0.22, 0, 1);
+      const outK = clamp((tip.life - tip.t) / 0.22, 0, 1);
+      const show = Math.min(1 - Math.pow(1 - inK, 3), outK);
+      ctx.font = `600 15.5px ${FONT}`;
+      ctx.textAlign = "center";
+      const w = Math.min(560, ctx.measureText(tip.text).width + 44);
+      // Along the bottom, where it covers neither the belt nor the boxes.
+      const y = lerp(STAGE_H + 40, 379, show);
+      ctx.globalAlpha = Math.min(1, show * 1.5);
+      ctx.fillStyle = "#37353f";
+      ctx.strokeStyle = "#0e0d14";
+      ctx.lineWidth = 3;
+      roundRect(ctx, STAGE_W / 2 - w / 2, y - 17, w, 34, 17);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(tip.text, STAGE_W / 2, y + 1, 520);
+      ctx.globalAlpha = 1;
+    }
+    if (this.meterText) {
+      ctx.font = `600 11px ${FONT}`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(0,0,0,.55)";
+      const w = ctx.measureText(this.meterText).width + 12;
+      roundRect(ctx, 6, STAGE_H - 22, w, 17, 5);
+      ctx.fill();
+      ctx.fillStyle = "#b2f2bb";
+      ctx.fillText(this.meterText, 12, STAGE_H - 13);
+    }
+    ctx.textAlign = "center";
   }
 
   private trace(ctx: CanvasRenderingContext2D, path: BeltPath, dy = 0): void {
@@ -921,17 +1187,18 @@ export class GameView {
     outlined(ctx, String(left), x - 39, b.y - 14, 38 * pop, left === 0 ? "#ffd43b" : "#ffffff", INK, 700, 8);
 
     if (full) {
-      // A nudge to ship it, sitting on the box's own front so it never covers a neighbour.
+      // A nudge to ship it, in the middle of the box's own front: the middle is
+      // where a thumb has the most room to miss.
       const bob = Math.sin(this.time * 7) * 2.5;
-      const py = b.y + 34 + bob;
+      const py = b.y + 22 + bob;
       ctx.fillStyle = "#fcc419";
       ctx.strokeStyle = INK;
-      ctx.lineWidth = 2.6;
-      roundRect(ctx, x - 31, py - 12.5, 62, 25, 12.5);
+      ctx.lineWidth = 2.8;
+      roundRect(ctx, x - 35, py - 14, 70, 28, 14);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = INK;
-      ctx.font = `700 15px Fredoka, "Arial Rounded MT Bold", Arial, sans-serif`;
+      ctx.font = `700 17px Fredoka, "Arial Rounded MT Bold", Arial, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("TAP!", x, py + 0.5);
@@ -971,7 +1238,7 @@ export class GameView {
     } else {
       const lift = v.lift;
       scale = 1 + lift * 0.22 + Math.sin(v.hop * Math.PI) * 0.12;
-      if (v.held) rot = Math.sin(this.time * 30 + v.wobble) * 0.17;
+      if (v.held) rot = v.swing + Math.sin(this.time * 26 + v.wobble) * 0.1;
       else rot = Math.sin(this.time * 3 + v.wobble) * 0.035;
       if (v.scared) x += Math.sin(this.time * 55 + v.wobble) * 1.6;
       if (this.frost > 0.5 && !v.held) x += Math.sin(this.time * 70 + v.wobble) * 0.9;
@@ -1075,20 +1342,43 @@ export class GameView {
     }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const edge = (rgb: string, a: number, inner = 0.42) => {
-      const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * inner, W / 2, H / 2, Math.max(W, H) * 0.7);
-      g.addColorStop(0, `rgba(${rgb},0)`);
-      g.addColorStop(1, `rgba(${rgb},${a})`);
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, W, H);
-    };
     if (this.frost > 0.01) {
       ctx.fillStyle = `rgba(116,192,252,${0.09 * this.frost})`;
       ctx.fillRect(0, 0, W, H);
-      edge("208,235,255", 0.7 * this.frost, 0.46);
+      this.edge(ctx, "208,235,255", 0.7 * this.frost, 0.46);
     }
-    if (this.gold > 0.01) edge("255,200,40", (0.4 + 0.12 * Math.sin(this.time * 8)) * this.gold, 0.5);
-    if (this.fx.flash > 0.01) edge(this.fx.flashColor, 0.75 * this.fx.flash, 0.25);
+    if (this.gold > 0.01) this.edge(ctx, "255,200,40", (0.4 + 0.12 * Math.sin(this.time * 8)) * this.gold, 0.5);
+    if (this.fx.flash > 0.01) this.edge(ctx, this.fx.flashColor, 0.75 * this.fx.flash, 0.25);
+  }
+
+  /**
+   * A glow around the edge of the screen. Painted once, small, and stretched
+   * over the screen after that: a full-screen gradient every frame is the most
+   * expensive thing a phone can be asked to draw.
+   */
+  private edge(ctx: CanvasRenderingContext2D, rgb: string, alpha: number, inner: number): void {
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const key = `${rgb}|${inner}|${Math.round((W / H) * 20)}`;
+    let glow = this.edges.get(key);
+    if (!glow) {
+      glow = document.createElement("canvas");
+      glow.width = 256;
+      glow.height = Math.max(64, Math.round((256 * H) / W));
+      const g2 = glow.getContext("2d")!;
+      const w = glow.width;
+      const h = glow.height;
+      const g = g2.createRadialGradient(w / 2, h / 2, Math.min(w, h) * inner, w / 2, h / 2, Math.max(w, h) * 0.7);
+      g.addColorStop(0, `rgba(${rgb},0)`);
+      g.addColorStop(1, `rgba(${rgb},1)`);
+      g2.fillStyle = g;
+      g2.fillRect(0, 0, w, h);
+      if (this.edges.size > 8) this.edges.clear();
+      this.edges.set(key, glow);
+    }
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    ctx.drawImage(glow, 0, 0, W, H);
+    ctx.globalAlpha = 1;
   }
 }
 

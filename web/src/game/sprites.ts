@@ -4,7 +4,7 @@
 import { RIDERS, SPECIES } from "../core/defs";
 import { HATS } from "../core/profile";
 import { Expression, animalSvg } from "../art/animals";
-import { boxClosedSvg, boxOpenSvg, hatSvg, hatchSvg, leavesSvg } from "../art/props";
+import { boxClosedSvg, boxOpenSvg, hatSvg, hatchSvg, heartSvg, leavesSvg } from "../art/props";
 
 interface SpriteDef {
   svg: string;
@@ -41,6 +41,8 @@ export class SpriteBank {
     for (const h of HATS) if (h.id !== "none") this.add(`hat:${h.id}`, hatSvg(h.id), 60, 48);
     this.add("hatch:in", hatchSvg("in"), 84, 96);
     this.add("hatch:out", hatchSvg("out"), 84, 96);
+    this.add("heart:1", heartSvg(true), 32, 30);
+    this.add("heart:0", heartSvg(false), 32, 30);
     this.add("leaves:day", leavesSvg("#37b24d", "#2b8a3e"), 200, 200);
     this.add("leaves:sunset", leavesSvg("#2b8a6e", "#1f6f5c"), 200, 200);
     this.add("leaves:night", leavesSvg("#2f5d8a", "#254a70"), 200, 200);

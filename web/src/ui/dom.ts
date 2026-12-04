@@ -21,7 +21,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Attrs |
       if (k === "class") el.className = String(v);
       else if (k === "html") el.innerHTML = String(v);
       else if (k === "text") el.textContent = String(v);
-      else if (k === "onclick") el.addEventListener("click", v as EventListener);
+      else if (k === "onclick") onTap(el, v as (e: Event) => void);
       else if (k === "disabled") (el as unknown as HTMLButtonElement).disabled = true;
       else el.setAttribute(k, String(v));
     }
@@ -31,6 +31,50 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Attrs |
     el.append(c);
   }
   return el;
+}
+
+let lastPress = -1e9;
+
+/**
+ * Runs `fn` when the element is pressed.
+ *
+ * It listens to the raw touch, not to "click". iPhone browsers hold a click
+ * back when the page changes at the moment of the tap (they take the tap for a
+ * hover), and a game changes all the time. Click is kept for keyboards and
+ * screen readers, and ignored when it only echoes a touch that already counted.
+ */
+export function onTap(el: HTMLElement, fn: (e: Event) => void): void {
+  let down = -1;
+  const off = () => el.classList.remove("down");
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if ((el as HTMLButtonElement).disabled) return;
+    down = e.pointerId;
+    el.classList.add("down");
+  });
+  el.addEventListener("pointerup", (e) => {
+    off();
+    if (e.pointerId !== down) return;
+    down = -1;
+    // A finger slides a little as it lifts. Still on the button, give or take, counts.
+    const r = el.getBoundingClientRect();
+    const slop = 14;
+    if (e.clientX < r.left - slop || e.clientX > r.right + slop || e.clientY < r.top - slop || e.clientY > r.bottom + slop) return;
+    lastPress = performance.now();
+    fn(e);
+  });
+  el.addEventListener("pointercancel", () => {
+    down = -1;
+    off();
+  });
+  el.addEventListener("pointerleave", off);
+  el.addEventListener("click", (e) => {
+    // A click that follows a touch or mouse press is that same press again.
+    // A click from the keyboard (detail 0) is its own thing.
+    if ((e as MouseEvent).detail > 0 && performance.now() - lastPress < 800) return;
+    if ((el as HTMLButtonElement).disabled) return;
+    fn(e);
+  });
 }
 
 /** A span holding inline SVG. */

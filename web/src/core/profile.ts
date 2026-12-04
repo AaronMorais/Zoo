@@ -240,6 +240,14 @@ export interface Settings {
   haptics: boolean;
 }
 
+/** The hidden menu: tap the logo five times. */
+export interface Secret {
+  /** Every level and hat is open, whatever the rank. */
+  everything: boolean;
+  /** Shows the frame rate during play. */
+  meter: boolean;
+}
+
 export interface Totals {
   runs: number;
   time: number;
@@ -265,6 +273,7 @@ export interface Profile {
   settings: Settings;
   /** One-time hints the player has already seen. */
   tips: Record<string, boolean>;
+  secret: Secret;
 }
 
 export function newProfile(): Profile {
@@ -290,6 +299,7 @@ export function newProfile(): Profile {
     },
     settings: { music: true, sfx: true, haptics: true },
     tips: {},
+    secret: { everything: false, meter: false },
   };
 }
 
@@ -308,6 +318,7 @@ export function loadProfile(json: string | null | undefined): Profile {
       best: { ...(raw.best ?? {}) },
       bestRound: { ...(raw.bestRound ?? {}) },
       tips: { ...(raw.tips ?? {}) },
+      secret: { ...fresh.secret, ...(raw.secret ?? {}) },
     };
     if (!Array.isArray(p.missions) || p.missions.length !== 3) {
       p.missions = fresh.missions;
@@ -315,9 +326,8 @@ export function loadProfile(json: string | null | undefined): Profile {
     }
     if (typeof p.xp !== "number" || !Number.isFinite(p.xp) || p.xp < 0) p.xp = 0;
     if (!(p.depot in DEPOTS)) p.depot = "classic";
-    const rank = rankForXp(p.xp).rank;
-    if (DEPOTS[p.depot].unlockRank > rank) p.depot = "classic";
-    if (!HATS.some((h) => h.id === p.hat && h.rank <= rank)) p.hat = "none";
+    if (!depotUnlocked(p, p.depot)) p.depot = "classic";
+    if (!hatUnlocked(p, p.hat)) p.hat = "none";
     return p;
   } catch {
     return fresh;
@@ -410,9 +420,9 @@ export function applyRun(p: Profile, depot: DepotId, s: RunStats): RunSummary {
 
 export function hatUnlocked(p: Profile, id: string): boolean {
   const h = HATS.find((x) => x.id === id);
-  return !!h && h.rank <= rankForXp(p.xp).rank;
+  return !!h && (p.secret.everything || h.rank <= rankForXp(p.xp).rank);
 }
 
 export function depotUnlocked(p: Profile, id: DepotId): boolean {
-  return DEPOTS[id].unlockRank <= rankForXp(p.xp).rank;
+  return id in DEPOTS && (p.secret.everything || DEPOTS[id].unlockRank <= rankForXp(p.xp).rank);
 }

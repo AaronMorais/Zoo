@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-build="__BUILD__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -17,6 +17,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preload" as="image" href="tapa-splash.jpg">
 <link rel="stylesheet" href="style.css?v=__BUILD__">
 </head>
 <body>
@@ -24,7 +25,7 @@
 <div id="ui"></div>
 <div id="toast"></div>
 <div id="rotate"><div class="rotate-card"><div class="rotate-phone"></div><p>Turn your phone sideways to play</p></div></div>
-<div id="boot"><div class="boot-word">Jungle Box</div><div class="boot-bar"><i></i></div></div>
+<div id="boot" role="img" aria-label="TapA Studios"></div>
 <div id="safe-probe"></div>
 <script src="game.js?v=__BUILD__"></script>
 </body>

@@ -103,11 +103,11 @@ test("letting go away from a box puts the animal back on the belt, and its seat 
   const s0 = a.s;
   sim.touchDown(1, { x: a.x, y: a.y });
   for (let i = 0; i < 60; i++) {
-    sim.touchMove(1, { x: 400, y: 380 });
+    sim.touchMove(1, { x: 720, y: 220 });
     sim.step(1 / 60);
   }
   assert.ok(a.s > s0 + 60, "the seat moves while the animal is held");
-  sim.touchUp(1, { x: 400, y: 380 });
+  sim.touchUp(1, { x: 720, y: 220 });
   assert.equal(a.held, false);
   const p = sim.paths[0].pointAt(a.s);
   assert.ok(Math.hypot(a.x - p.x, a.y - p.y) < 1, "back on its seat");
@@ -264,4 +264,58 @@ test("balance table", () => {
     }
   }
   console.log("\nBALANCE (10th / median / 90th percentile over 24 runs)\n" + rows.join("\n") + "\n");
+});
+
+test("a tap that lands low on a full box still ships it, not the box below", () => {
+  const sim = new GameSim(classic, 11);
+  runUntil(sim, () => sim.phase !== "countdown");
+  const top = sim.boxes.find((b) => b.y < 250)!;
+  const below = sim.boxes.find((b) => b.y > 250 && Math.abs(b.x - top.x) < 10)!;
+  top.count = top.capacity;
+  below.count = 1;
+  const serial = top.serial;
+  // 64 units under the top box's middle: past the halfway line to the box below.
+  assert.equal(sim.touchDown(1, { x: top.x + 6, y: top.y + 64 }), "ship");
+  sim.touchUp(1, { x: top.x + 6, y: top.y + 64 });
+  assert.equal(top.serial, serial + 1, "the full box went");
+  assert.equal(below.count, 1, "the box below was left alone");
+});
+
+test("a tap between two part-filled boxes goes to the nearer one, and empty boxes are not in the way", () => {
+  const sim = new GameSim(classic, 12);
+  runUntil(sim, () => sim.phase !== "countdown");
+  const top = sim.boxes.find((b) => b.y < 250)!;
+  const below = sim.boxes.find((b) => b.y > 250 && Math.abs(b.x - top.x) < 10)!;
+  top.count = 1;
+  below.count = 0;
+  const serial = top.serial;
+  // Nearer the empty box below, but there is nothing to ship there.
+  assert.equal(sim.touchDown(1, { x: top.x, y: top.y + 60 }), "ship");
+  assert.equal(top.serial, serial + 1);
+});
+
+test("a held animal drops into a box when the finger is on the box, even if the animal floats above it", () => {
+  const sim = new GameSim(classic, 3);
+  runUntil(sim, () => sim.animals.some((a) => a.rider !== "pig" && a.s > 60));
+  const a = sim.animals.find((x) => x.rider !== "pig")!;
+  const home = sim.boxes.find((b) => b.species === a.rider)!;
+  sim.touchDown(1, { x: a.x, y: a.y });
+  // Finger a little above the middle of the box: the animal itself is 36 higher still.
+  const finger = { x: home.x, y: home.y - 40 };
+  sim.touchMove(1, finger);
+  assert.equal(a.hover, home.slot);
+  sim.touchUp(1, finger);
+  assert.equal(home.count, 1);
+  assert.equal(sim.hearts, 3);
+});
+
+test("a mouse carries the animal on the pointer, with no lift", () => {
+  const sim = new GameSim(classic, 3);
+  runUntil(sim, () => sim.animals.some((a) => a.rider !== "pig" && a.s > 60));
+  const a = sim.animals.find((x) => x.rider !== "pig")!;
+  sim.touchDown(1, { x: a.x, y: a.y }, 0);
+  sim.touchMove(1, { x: 300, y: 150 });
+  assert.equal(a.x, 300);
+  assert.equal(a.y, 150);
+  assert.equal(sim.peek({ x: 300, y: 150 }), "none", "a held animal is not offered again");
 });

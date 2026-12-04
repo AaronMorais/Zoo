@@ -36,6 +36,8 @@ export interface Animal {
   overdue: boolean;
   /** Slot of the box under a held animal, or -1. */
   hover: number;
+  /** How far above the finger it is carried. */
+  lift: number;
   gone: boolean;
 }
 
@@ -322,8 +324,12 @@ export class GameSim {
 
   // ---- Touches -----------------------------------------------------------
 
-  /** A finger went down. Picks up the nearest animal, or ships the box under it. */
-  touchDown(touch: number, p: Vec2): "grab" | "ship" | "none" {
+  /**
+   * A finger went down. Picks up the nearest animal, or ships the box under it.
+   * `lift` is how far above the touch the animal is carried: a finger hides what
+   * is under it, a mouse pointer does not.
+   */
+  touchDown(touch: number, p: Vec2, lift: number = TUNING.liftY): "grab" | "ship" | "none" {
     if (this.phase === "over" || this.phase === "countdown") return "none";
     let best: Animal | null = null;
     let bestD: number = TUNING.grabRadius;
@@ -335,25 +341,61 @@ export class GameSim {
         best = a;
       }
     }
+    const box = this.boxAt(p);
+    if (best && box && bestD > TUNING.bodyRadius && Math.abs(p.x - box.x) <= TUNING.boxHalfW && Math.abs(p.y - box.y) <= TUNING.boxHalfH) {
+      // Squarely on a box and only near an animal: the box was meant.
+      best = null;
+    }
     if (best) {
       best.held = true;
       best.touch = touch;
+      best.lift = lift;
       this.placeHeld(best, p);
       this.emit({ type: "grab", id: best.id });
       return "grab";
     }
-    for (const b of this.boxes) {
-      if (b.swap > 0) continue;
-      if (Math.abs(p.x - b.x) <= TUNING.boxHalfW && Math.abs(p.y - b.y) <= TUNING.boxHalfH) {
-        if (b.count === 0) {
-          this.emit({ type: "emptyTap", slot: b.slot });
-          return "none";
-        }
-        this.ship(b, false, false);
-        return "ship";
+    if (box) {
+      if (box.count === 0) {
+        this.emit({ type: "emptyTap", slot: box.slot });
+        return "none";
       }
+      this.ship(box, false, false);
+      return "ship";
     }
     return "none";
+  }
+
+  /** What a touch at `p` would do, without doing it. For the mouse pointer's shape. */
+  peek(p: Vec2): "grab" | "ship" | "none" {
+    if (this.phase === "over" || this.phase === "countdown") return "none";
+    for (const a of this.animals) {
+      if (!a.held && !a.gone && Math.hypot(p.x - a.x, p.y - a.y) < TUNING.grabRadius) return "grab";
+    }
+    const box = this.boxAt(p);
+    return box && box.count > 0 ? "ship" : "none";
+  }
+
+  /**
+   * The box a tap at `p` is meant for. Taps are sloppy, so the area is generous
+   * and neighbours share it by distance. A full box is the one you most likely
+   * mean, so it reaches further; an empty box has no reason to be tapped.
+   */
+  private boxAt(p: Vec2): Box | null {
+    let best: Box | null = null;
+    let bestD = Infinity;
+    for (const b of this.boxes) {
+      if (b.swap > 0) continue;
+      const dx = p.x - b.x;
+      const dy = p.y - b.y;
+      if (Math.abs(dx) > TUNING.tapHalfW || dy < -TUNING.tapUp || dy > TUNING.tapDown) continue;
+      const want = b.count >= b.capacity ? 0.6 : b.count === 0 ? 1.5 : 1;
+      const d = Math.hypot(dx, dy) * want;
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
   }
 
   touchMove(touch: number, p: Vec2): void {
@@ -415,16 +457,21 @@ export class GameSim {
 
   private placeHeld(a: Animal, finger: Vec2): void {
     a.x = clamp(finger.x, 12, STAGE_W - 12);
-    a.y = clamp(finger.y - TUNING.liftY, 16, STAGE_H - 12);
-    a.hover = this.boxUnder(a.x, a.y);
+    a.y = clamp(finger.y - a.lift, 16, STAGE_H - 12);
+    a.hover = this.boxUnder(a, finger);
   }
 
-  private boxUnder(x: number, y: number): number {
+  /**
+   * The box a held animal would drop into. Some people aim with the animal and
+   * some with the fingertip under it, so either one being over the box counts.
+   */
+  private boxUnder(a: Animal, finger: Vec2): number {
     let best = -1;
     let bestD: number = TUNING.dropRadius;
     for (const b of this.boxes) {
       if (b.swap > 0) continue;
-      const d = Math.hypot(x - b.x, y - b.y);
+      let d = Math.min(Math.hypot(a.x - b.x, a.y - b.y), Math.hypot(finger.x - b.x, finger.y - b.y));
+      if (b.species === a.rider) d *= TUNING.homePull;
       if (d < bestD) {
         bestD = d;
         best = b.slot;
@@ -529,6 +576,7 @@ export class GameSim {
       touch: -1,
       overdue: false,
       hover: -1,
+      lift: TUNING.liftY,
       gone: false,
     };
     this.animals.push(a);

@@ -1,7 +1,7 @@
 // The app around the game: boot, the main loop, input, and every screen.
 
 import { Bot, BOT_SKILLS } from "./core/bot";
-import { DEPOTS, DEPOT_ORDER, DepotId, GOLD_POWER, POWER_INFO, RIDER_INFO, SPECIES, TUNING, streakMultiplier } from "./core/defs";
+import { DEPOTS, DEPOT_ORDER, DepotId, GOLD_POWER, POWER_INFO, RIDER_INFO, SPECIES, TUNING } from "./core/defs";
 import {
   HATS,
   MAX_RANK,
@@ -26,28 +26,11 @@ import { boxOpenSvg, heartSvg } from "./art/props";
 import { GameAudio } from "./game/audio";
 import { native } from "./game/native";
 import { SpriteBank } from "./game/sprites";
-import { GameView, Insets, THEMES } from "./game/view";
-import { h, hideToast, toast } from "./ui/dom";
+import { GameView, Insets } from "./game/view";
+import { h, hideToast, onTap as press, toast } from "./ui/dom";
 
 const STEP = 1 / 120;
 type Mode = "boot" | "menu" | "play" | "paused" | "ending" | "results";
-
-interface Hud {
-  root: HTMLElement;
-  score: HTMLElement;
-  mult: HTMLElement;
-  multText: HTMLElement;
-  multBar: HTMLElement;
-  round: HTMLElement;
-  powers: HTMLElement;
-  hearts: HTMLElement;
-  shownScore: number;
-  shownMult: number;
-  shownHearts: number;
-  shownSlots: number;
-  shownRound: number;
-  shownPowers: string;
-}
 
 export class App {
   profile: Profile = newProfile();
@@ -59,10 +42,13 @@ export class App {
 
   private ui: HTMLElement;
   private canvas: HTMLCanvasElement;
-  private hud: Hud | null = null;
   private bot: Bot | null = null;
   private last = 0;
   private acc = 0;
+  private needsDraw = true;
+  private layoutQueued = false;
+  private fast = 0;
+  private cursor = "";
   private depot: DepotId = "classic";
   private endTimer = 0;
   private slow = 0;
@@ -92,8 +78,13 @@ export class App {
     this.applySettings();
     this.audio.init();
     this.bindInput();
-    window.addEventListener("resize", () => this.layout());
-    window.addEventListener("orientationchange", () => window.setTimeout(() => this.layout(), 250));
+    // Phone browsers resize the page as their toolbars come and go, and do not
+    // always say so the same way. Listen to all of it, lay out once per frame.
+    const relayout = () => this.queueLayout();
+    window.addEventListener("resize", relayout);
+    window.addEventListener("orientationchange", () => window.setTimeout(relayout, 250));
+    window.visualViewport?.addEventListener("resize", relayout);
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(relayout).observe(this.canvas);
     document.addEventListener("visibilitychange", () => {
       const visible = document.visibilityState === "visible";
       if (!visible && this.mode === "play") this.pause();
@@ -111,13 +102,28 @@ export class App {
 
     this.showHome();
     requestAnimationFrame((t) => this.frame(t));
-    document.getElementById("boot")?.classList.add("gone");
-    window.setTimeout(() => document.getElementById("boot")?.remove(), 600);
-    native.ready();
 
+    // The TapA Studios splash stays up for a beat, the way it did in 2012. Inside
+    // the app the native side shows the same picture and decides when it fades.
+    const splash = document.getElementById("boot");
+    const skip = native.isApp || this.params.has("demo") || this.params.has("screen") || this.params.has("nosplash");
+    const hold = skip ? 0 : Math.max(0, 1600 - performance.now());
+    window.setTimeout(() => {
+      if (native.isApp) splash?.remove();
+      else {
+        splash?.classList.add("gone");
+        window.setTimeout(() => splash?.remove(), 600);
+      }
+      native.ready();
+    }, hold);
+
+    // Switches for the automated playtests and screenshots. Players never see these.
+    if (this.params.has("still")) document.documentElement.classList.add("still");
+    if (this.params.has("probe")) this.startProbe();
     const demo = this.params.get("demo");
     const screen = this.params.get("screen");
-    if (demo) this.startGame((this.params.get("depot") as DepotId) || this.depot, demo);
+    if (this.params.has("lab")) this.startLab();
+    else if (demo) this.startGame((this.params.get("depot") as DepotId) || this.depot, demo);
     else if (screen === "missions") this.showMissions();
     else if (screen === "hats") this.showHats();
     else if (screen === "settings") this.showSettings();
@@ -132,12 +138,31 @@ export class App {
     return { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight), b: px(cs.paddingBottom) };
   }
 
+  private queueLayout(): void {
+    if (this.layoutQueued) return;
+    this.layoutQueued = true;
+    requestAnimationFrame(() => {
+      this.layoutQueued = false;
+      void this.layout();
+    });
+  }
+
   private layout(): Promise<void> {
-    const job = this.view.resize(window.innerWidth, window.innerHeight, this.insets());
+    // Measure the canvas itself, not the window: the two can disagree while a
+    // phone browser is moving its toolbars, and touches are mapped through this.
+    const box = this.canvas.getBoundingClientRect();
+    const w = box.width || window.innerWidth;
+    const h = box.height || window.innerHeight;
     const root = document.documentElement.style;
+    root.setProperty("--vh", `${h / 100}px`);
+    const job = this.view.resize(w, h, this.insets());
+    this.view.pageX = box.left;
+    this.view.pageY = box.top;
     root.setProperty("--stage-x", `${this.view.ox}px`);
     root.setProperty("--stage-y", `${this.view.oy}px`);
     root.setProperty("--ss", `${this.view.scale}px`);
+    // Resizing a canvas wipes it. Paint again right away so no blank frame is ever shown.
+    if (this.sim) this.view.draw();
     return job;
   }
 
@@ -173,10 +198,16 @@ export class App {
     // Where each finger was last seen. A finger lifts where it last moved, and
     // some browsers report odd coordinates on the lift itself.
     const fingers = new Map<number, { x: number; y: number }>();
+    const setCursor = (name: string) => {
+      if (name === this.cursor) return;
+      this.cursor = name;
+      c.style.cursor = name;
+    };
     c.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.audio.unlock();
       if (!playing() || !this.sim) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
       try {
         c.setPointerCapture(e.pointerId);
       } catch {
@@ -184,26 +215,41 @@ export class App {
       }
       const p = this.view.toStage(e.clientX, e.clientY);
       fingers.set(e.pointerId, p);
-      this.sim.touchDown(e.pointerId, p);
+      // A fingertip hides what it touches, so the animal rides above it. A mouse
+      // pointer hides nothing, so the animal sits right on it.
+      const lift = e.pointerType === "mouse" ? 0 : e.pointerType === "pen" ? 14 : TUNING.liftY;
+      const did = this.sim.touchDown(e.pointerId, p, lift);
+      if (e.pointerType === "mouse") setCursor(did === "grab" ? "none" : "");
     });
     c.addEventListener("pointermove", (e) => {
-      if (!playing() || !this.sim) return;
+      if (!playing() || !this.sim) {
+        setCursor("");
+        return;
+      }
       e.preventDefault();
-      if (!fingers.has(e.pointerId)) return;
       const p = this.view.toStage(e.clientX, e.clientY);
+      if (!fingers.has(e.pointerId)) {
+        // A mouse just looking around: show what a click here would do.
+        if (e.pointerType === "mouse") {
+          const what = this.sim.peek(p);
+          setCursor(what === "grab" ? "grab" : what === "ship" ? "pointer" : "");
+        }
+        return;
+      }
       fingers.set(e.pointerId, p);
       this.sim.touchMove(e.pointerId, p);
     });
     const up = (e: PointerEvent) => {
       const last = fingers.get(e.pointerId);
       fingers.delete(e.pointerId);
+      if (e.pointerType === "mouse") setCursor("");
       if (!this.sim) return;
       if (e.type === "pointercancel") this.sim.touchCancel(e.pointerId);
       else this.sim.touchUp(e.pointerId, last ?? this.view.toStage(e.clientX, e.clientY));
     };
     c.addEventListener("pointerup", up);
     c.addEventListener("pointercancel", up);
-    for (const type of ["contextmenu", "gesturestart", "gesturechange", "dblclick", "selectstart"]) {
+    for (const type of ["contextmenu", "gesturestart", "gesturechange", "gestureend", "dblclick", "selectstart"]) {
       document.addEventListener(type, (e) => e.preventDefault());
     }
     document.addEventListener("touchmove", (e) => {
@@ -219,9 +265,23 @@ export class App {
       { capture: true },
     );
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" || e.key === "p" || e.key === " ") {
+      if (e.repeat) return;
+      if (e.key === "Escape" || e.key === "p" || e.key === "P") {
         if (this.mode === "play") this.pause();
         else if (this.mode === "paused") this.resume();
+      } else if (e.key === " " || e.key === "Enter") {
+        // On a keyboard, the big button on screen is the one Space and Enter press.
+        const focused = document.activeElement;
+        if (focused instanceof HTMLButtonElement && focused.isConnected) return;
+        if (this.mode === "play") this.pause();
+        else if (this.mode === "paused") this.resume();
+        else {
+          const main = this.ui.querySelector<HTMLButtonElement>("[data-main]");
+          if (main && !main.disabled) {
+            e.preventDefault();
+            main.click();
+          }
+        }
       }
     });
   }
@@ -236,7 +296,8 @@ export class App {
     const sim = this.sim;
 
     const still = sim !== null && this.stopAt > 0 && sim.time >= this.stopAt;
-    if (sim && !still && (this.mode === "play" || this.mode === "ending")) {
+    const running = sim !== null && !still && (this.mode === "play" || this.mode === "ending");
+    if (sim && running) {
       this.acc += dt;
       const events: GameEvent[] = [];
       let guard = 0;
@@ -252,31 +313,74 @@ export class App {
         for (let i = 0; i < drained.length; i++) events.push(drained[i]);
         this.acc -= STEP;
       }
+      if (guard >= 24) this.acc = 0;
       if (events.length > 0) {
         this.view.handle(events);
         this.onEvents(events);
       }
-      this.view.update(dt);
-      this.updateHud();
+      this.view.update(dt, this.mode === "play" ? this.acc : 0);
+      this.checkBest(sim);
       if (this.mode === "ending") {
         this.endTimer -= dt;
         if (this.endTimer <= 0) this.finishRun();
       }
     }
-    if (this.sim) this.view.draw();
+    // A paused or held picture does not change, so it is not painted again.
+    if (this.sim && (running || this.needsDraw)) {
+      this.view.draw();
+      this.needsDraw = false;
+    }
+    this.meter(raw);
 
     // If the device cannot keep up, trade a little sharpness for smoothness.
     if (this.mode === "play" && !this.bot) {
       this.frames++;
       if (raw > 0.026) this.slow++;
-      if (this.frames >= 150) {
-        if (this.slow > 60 && this.view.maxDpr > 1.5) {
-          this.view.maxDpr = this.view.maxDpr > 2 ? 2 : 1.5;
+      else if (raw < 0.021) this.fast++;
+      if (this.frames >= 180) {
+        // Dropped frames show up as a mix of quick and slow ones. A steady 30 a
+        // second is a battery saver at work, and a softer picture would not help.
+        const dropping = this.slow > 54 && this.fast > 12;
+        if (dropping && this.view.dpr > 1.05) {
+          this.view.maxDpr = Math.max(1, Math.round(this.view.dpr * 0.75 * 4) / 4);
           void this.layout();
         }
         this.frames = 0;
         this.slow = 0;
+        this.fast = 0;
       }
+    }
+  }
+
+  private meterAcc = 0;
+  private meterFrames = 0;
+  private meterWorst = 0;
+
+  /** The frame rate readout from the hidden menu. */
+  private meter(raw: number): void {
+    if (!this.profile.secret.meter) {
+      if (this.view.meterText) this.view.meterText = "";
+      return;
+    }
+    this.meterAcc += raw;
+    this.meterFrames++;
+    this.meterWorst = Math.max(this.meterWorst, raw);
+    if (this.meterAcc >= 0.5) {
+      const fps = this.meterFrames / this.meterAcc;
+      this.view.meterText = `${fps.toFixed(0)} fps   slowest ${(this.meterWorst * 1000).toFixed(0)} ms   ${this.canvas.width} x ${this.canvas.height} at ${this.view.dpr.toFixed(2)}x`;
+      this.meterAcc = 0;
+      this.meterFrames = 0;
+      this.meterWorst = 0;
+    }
+  }
+
+  /** Passing your old best mid-run gets a shout, like any good arcade game. */
+  private checkBest(sim: GameSim): void {
+    const best = this.profile.best[this.depot] ?? 0;
+    if (!this.beatBest && !this.bot && best > 0 && sim.score > best && !sim.over) {
+      this.beatBest = true;
+      this.view.fx.show("NEW HIGHSCORE!", "", "#c2409f", 1.6);
+      this.audio.sfx("perfect");
     }
   }
 
@@ -286,12 +390,10 @@ export class App {
         this.mode = "ending";
         this.endTimer = 1.5;
         this.audio.music(null);
-        hideToast();
-      } else if (e.type === "streak" && e.up && this.hud) {
-        this.hud.mult.classList.remove("pop");
-        void this.hud.mult.offsetWidth;
-        this.hud.mult.classList.add("pop");
+        this.view.hideTip();
       } else if (e.type === "spawn" && this.sim) {
+        const mouse = typeof matchMedia !== "undefined" && matchMedia("(hover: hover) and (pointer: fine)").matches;
+        this.tip("carry", mouse ? "Click and hold an animal, then carry it to its box!" : "Tap and hold an animal, then carry it to its box!");
         const a = this.sim.animals.find((x) => x.id === e.id);
         if (a && a.rider === "pig") this.tip("pig", "A pig! Pigs don't go in boxes. Let it ride past.");
         if (a && a.gold && a.rider !== "pig") this.tip("gold", `A gold ${RIDER_INFO[a.rider].name.toLowerCase()}! Drop it in its box for a power-up.`);
@@ -309,7 +411,7 @@ export class App {
   private tip(key: string, text: string): void {
     if (this.bot || this.profile.tips[key]) return;
     this.profile.tips[key] = true;
-    toast(text, 4600, true);
+    this.view.showTip(text);
   }
 
   // ---- Game flow ------------------------------------------------------------------
@@ -322,10 +424,13 @@ export class App {
     const sim = new GameSim(DEPOTS[depot], seed || 1);
     this.sim = sim;
     this.bot = demo ? new Bot(sim, BOT_SKILLS[demo] ?? BOT_SKILLS.good, 3) : null;
+    this.view.demo = this.bot !== null;
     this.view.attach(sim, this.profile.hat);
     this.acc = 0;
     this.frames = 0;
     this.slow = 0;
+    this.fast = 0;
+    this.needsDraw = true;
     this.beatBest = false;
     this.mode = "play";
     this.audio.duck(false);
@@ -347,6 +452,56 @@ export class App {
       }
       this.view.update(0.016);
     }
+  }
+
+  /**
+   * A test bench: a real game, stopped with a few animals on the belt, so an
+   * automated thumb can pick them up, box them and ship the box.
+   */
+  private startLab(): void {
+    this.startGame("classic");
+    const sim = this.sim;
+    if (!sim) return;
+    for (let i = 0; i < 120 * 40 && !(sim.animals.length >= 3 && sim.animals[0].s > 330); i++) {
+      sim.step(STEP);
+      sim.drain();
+    }
+    sim.freeze = 1e9;
+    this.view.update(0.016);
+    this.needsDraw = true;
+  }
+
+  /** A line of plain text saying what the game is doing, for the automated playtests to read. */
+  private startProbe(): void {
+    const el = h("div", { id: "probe" });
+    document.body.append(el);
+    let frames = 0;
+    let last = performance.now();
+    const count = () => {
+      frames++;
+      requestAnimationFrame(count);
+    };
+    requestAnimationFrame(count);
+    window.setInterval(() => {
+      const now = performance.now();
+      const fps = Math.round((frames * 1000) / Math.max(1, now - last));
+      frames = 0;
+      last = now;
+      const at = (x: number, y: number) => {
+        const p = this.view.toPage(x, y);
+        return `${Math.round(p.x)},${Math.round(p.y)}`;
+      };
+      let text = `jb mode=${this.mode} fps=${fps} dpr=${this.view.dpr.toFixed(2)}`;
+      const sim = this.sim;
+      if (sim) {
+        const a = sim.animals.find((x) => !x.held && x.rider !== "pig");
+        const home = a ? sim.boxes.find((b) => b.species === a.rider) : undefined;
+        const boxed = sim.boxes.reduce((n, b) => n + b.count, 0);
+        text += ` score=${sim.score} hearts=${sim.hearts} boxed=${boxed} shipped=${sim.stats.shipped} held=${sim.animals.filter((x) => x.held).length} pause=${at(29, 25)}`;
+        if (a && home) text += ` animal=${at(a.x, a.y)} box=${at(home.x, home.y)}`;
+      }
+      el.textContent = text;
+    }, 400);
   }
 
   /** Picks up the animal nearest the middle of the screen and carries it most of the way to its box. */
@@ -425,17 +580,23 @@ export class App {
 
   private set(...nodes: HTMLElement[]): void {
     this.ui.replaceChildren(...nodes);
-    this.hud = null;
   }
 
   private btn(label: string, iconSvg: string | null, cls: string, onTap: () => void, disabled = false): HTMLButtonElement {
     const b = h("button", { class: `btn ${cls}`, disabled, "aria-label": label || cls });
     if (iconSvg) b.insertAdjacentHTML("beforeend", iconSvg);
     if (label) b.append(h("span", { text: label }));
-    b.addEventListener("click", () => {
+    press(b, () => {
       this.click();
       onTap();
     });
+    return b;
+  }
+
+  /** The button Space and Enter press on a keyboard. */
+  private mainBtn(label: string, iconSvg: string | null, onTap: () => void): HTMLButtonElement {
+    const b = this.btn(label, iconSvg, "", onTap);
+    b.dataset.main = "1";
     return b;
   }
 
@@ -468,7 +629,7 @@ export class App {
       h("div", { class: "rank-num", text: String(r.rank) }),
       h("div", { class: "rank-text" }, h("div", { class: "rank-title", text: r.title }), this.bar(r.need > 0 ? r.into / r.need : 1)),
     );
-    chip.addEventListener("click", () => {
+    press(chip, () => {
       this.click();
       onTap();
     });
@@ -531,6 +692,7 @@ export class App {
       h("div", { class: "depot-info", text: info }),
     );
     const play = this.btn("play", ICON.play, "play", () => this.startGame(this.depot), !open);
+    play.dataset.main = "1";
 
     const riders = ["penguin", "lion", "pig", "hippo", "elephant"] as const;
     const parade = h("div", { class: "parade" }, h("div", { class: "parade-belt" }));
@@ -555,7 +717,7 @@ export class App {
           h(
             "div",
             { class: "home-mid" },
-            h("div", { class: "logo", html: logoSvg() }),
+            this.logo(),
             h(
               "div",
               { class: "home-play" },
@@ -575,103 +737,86 @@ export class App {
     );
   }
 
+  /** The logo. Five quick taps on it open the hidden menu. */
+  private logo(): HTMLElement {
+    const el = h("div", { class: "logo", html: logoSvg() });
+    let taps: number[] = [];
+    el.addEventListener("pointerdown", () => {
+      const now = performance.now();
+      taps = taps.filter((t) => now - t < 1800);
+      taps.push(now);
+      if (taps.length >= 5) {
+        taps = [];
+        this.click();
+        this.showSecret();
+      }
+    });
+    return el;
+  }
+
+  private showSecret(): void {
+    const sw = (key: "everything" | "meter", label: string) => {
+      const s = h("button", { class: `switch ${this.profile.secret[key] ? "on" : ""}`, "aria-label": label });
+      press(s, () => {
+        const on = !this.profile.secret[key];
+        this.profile.secret[key] = on;
+        if (!on && key === "everything") {
+          // Back to what the rank allows.
+          if (!hatUnlocked(this.profile, this.profile.hat)) this.profile.hat = "none";
+          if (!depotUnlocked(this.profile, this.depot)) this.depot = "classic";
+        }
+        this.save();
+        s.classList.toggle("on", on);
+        this.click();
+      });
+      return h("div", { class: "set-row" }, h("span", { text: label }), s);
+    };
+    const box = this.canvas.getBoundingClientRect();
+    const overlay = h(
+      "div",
+      { class: "dim" },
+      h(
+        "div",
+        { class: "card pause-card secret" },
+        h("h1", { class: "title", text: "psst!" }),
+        h("div", { class: "settings", style: "align-self:stretch" }, sw("everything", "unlock everything"), sw("meter", "show frame rate")),
+        h("div", {
+          class: "credits",
+          style: "align-self:stretch",
+          text: `build ${document.documentElement.dataset.build ?? "dev"} · ${Math.round(box.width)} x ${Math.round(box.height)} · ${(window.devicePixelRatio || 1).toFixed(2)}x${native.isApp ? " · app" : ""}`,
+        }),
+        h("div", { class: "row" }, this.btn("done", null, "", () => this.showHome())),
+      ),
+    );
+    this.ui.append(overlay);
+  }
+
   // ---- HUD -------------------------------------------------------------------------------
+  // The score, hearts and pause button are painted by the game view, on the
+  // canvas. While a round is on, the HTML layer holds one invisible button and
+  // nothing else, so the page has no reason to redraw anything but the game.
 
   private showHud(): void {
-    const dark = this.sim ? THEMES[this.sim.depot.theme].dark : false;
-    const pause = h("button", { class: "hud-pause", html: ICON.pause, "aria-label": "Pause" });
-    pause.addEventListener("click", () => {
+    if (this.bot) {
+      this.ui.replaceChildren();
+      return;
+    }
+    const pause = h("button", { class: "hud-hit", "aria-label": "Pause" });
+    const go = (e: Event) => {
+      e.preventDefault();
+      if (this.mode !== "play") return;
       this.click();
       this.pause();
-    });
-    const score = h("div", { class: "hud-score", text: "0" });
-    const multText = h("span", { text: "x1" });
-    const multBar = h("b");
-    const mult = h("div", { class: "hud-mult" }, multText, h("i", null, multBar));
-    const round = h("div", { class: "pill", text: "get ready" });
-    const powers = h("div", { style: "display:flex;gap:calc(var(--ss)*6)" });
-    const hearts = h("div", { class: "hud-hearts" });
-    const root = h(
-      "div",
-      { class: `hud ${dark ? "dark" : ""}` },
-      h("div", { class: "hud-left" }, this.bot ? h("span") : pause, score, mult),
-      h("div", { class: "hud-mid" }, round, powers),
-      hearts,
-    );
-    this.ui.replaceChildren(root);
-    this.hud = { root, score, mult, multText, multBar, round, powers, hearts, shownScore: -1, shownMult: -1, shownHearts: -1, shownSlots: -1, shownRound: -1, shownPowers: "" };
-    this.updateHud();
+    };
+    // The moment the finger lands, not when it lifts: a pause should never be missed.
+    pause.addEventListener("pointerdown", go);
+    pause.addEventListener("click", go);
+    this.ui.replaceChildren(pause);
   }
-
-  private updateHud(): void {
-    const hud = this.hud;
-    const sim = this.sim;
-    if (!hud || !sim) return;
-    if (sim.score !== hud.shownScore) {
-      // Roll the score up rather than snapping, so big payouts feel big.
-      const gap = sim.score - Math.max(0, hud.shownScore);
-      const next = hud.shownScore < 0 || gap < 3 ? sim.score : Math.round(hud.shownScore + Math.max(1, gap * 0.22));
-      hud.shownScore = next;
-      hud.score.textContent = fmt(next);
-    }
-    const mult = sim.mult;
-    const tier = streakMultiplier(sim.streak);
-    const tiers = TUNING.streakTiers;
-    const lo = tiers[tier - 1];
-    const hi = tier < tiers.length ? tiers[tier] : lo;
-    const frac = hi > lo ? (sim.streak - lo) / (hi - lo) : 1;
-    const key = mult * 1000 + Math.round(frac * 100);
-    if (key !== hud.shownMult) {
-      hud.shownMult = key;
-      hud.multText.textContent = `x${mult}`;
-      hud.multBar.style.width = `${Math.round(frac * 100)}%`;
-      hud.mult.className = `hud-mult m${Math.min(5, tier)}${hud.mult.classList.contains("pop") ? " pop" : ""}`;
-    }
-    if (sim.round !== hud.shownRound) {
-      hud.shownRound = sim.round;
-      hud.round.textContent = sim.round > 0 ? `round ${sim.round}` : "get ready";
-    }
-    const pk = `${sim.freeze > 0 ? Math.ceil(sim.freeze) : 0}|${sim.roar > 0 ? Math.ceil(sim.roar) : 0}`;
-    if (pk !== hud.shownPowers) {
-      hud.shownPowers = pk;
-      hud.powers.replaceChildren();
-      if (sim.freeze > 0) hud.powers.append(h("div", { class: "pill power", html: `${ICON.snow}<span>${Math.ceil(sim.freeze)}</span>` }));
-      if (sim.roar > 0) hud.powers.append(h("div", { class: "pill power roar", html: `<span>2x</span><span>${Math.ceil(sim.roar)}</span>` }));
-    }
-    const slots = Math.max(TUNING.hearts, sim.hearts);
-    if (sim.hearts !== hud.shownHearts || slots !== hud.shownSlots) {
-      const lost = hud.shownHearts >= 0 && sim.hearts < hud.shownHearts;
-      const gained = hud.shownHearts >= 0 && sim.hearts > hud.shownHearts;
-      hud.shownHearts = sim.hearts;
-      hud.shownSlots = slots;
-      hud.hearts.replaceChildren();
-      for (let i = 0; i < slots; i++) {
-        const full = i >= slots - sim.hearts;
-        const el = h("span", { html: heartSvg(full) });
-        if (lost && i === slots - sim.hearts - 1) el.className = "lost";
-        if (gained && i === slots - sim.hearts) el.className = "gain";
-        hud.hearts.append(el);
-      }
-    }
-    // Passing your old best mid-run gets a shout, like any good arcade game.
-    const best = this.profile.best[this.depot] ?? 0;
-    if (!this.beatBest && !this.bot && best > 0 && sim.score > best && !sim.over) {
-      this.beatBest = true;
-      this.view.fx.show("NEW HIGHSCORE!", "", "#c2409f", 1.6);
-      this.audio.sfx("mission");
-      native.haptic("success");
-    }
-    // The very first hint: once the first animal is well out on the belt.
-    if (!this.profile.tips["drag"] && sim.round === 1 && sim.animals.some((a) => a.s > 110)) {
-      this.tip("drag", "Tap and hold an animal, then carry it to its box!");
-    }
-  }
-
-  // ---- Pause ---------------------------------------------------------------------------------
 
   private toggle(key: keyof Settings, svg: string, label: string): HTMLButtonElement {
     const b = h("button", { class: `btn round small toggle ${this.profile.settings[key] ? "" : "off"}`, html: svg, "aria-label": label, title: label });
-    b.addEventListener("click", () => {
+    press(b, () => {
       const on = !this.profile.settings[key];
       this.setSetting(key, on);
       b.classList.toggle("off", !on);
@@ -731,7 +876,7 @@ export class App {
       h("div", null, h("div", { class: "sub", text: "your score" }), scoreEl),
       s.newBest ? h("div", { class: "res-new", text: "new highscore!" }) : h("div", { class: "res-best", text: `highscore: ${fmt(s.best)}` }),
       h("div", { class: "res-best", text: `${DEPOTS[s.depot].name} · round ${s.round}` }),
-      h("div", { class: "row" }, this.btn("play again", ICON.restart, "", () => this.startGame(this.depot)), this.btn("", ICON.homeDark, "round white", () => this.showHome())),
+      h("div", { class: "row" }, this.mainBtn("play again", ICON.restart, () => this.startGame(this.depot)), this.btn("", ICON.homeDark, "round white", () => this.showHome())),
     );
 
     const after = s.rankAfter;
@@ -881,7 +1026,7 @@ export class App {
         h("span", { style: "display:contents", html: portrait(model[i % model.length], { hat: hat.id, key: `h${i}` }) }),
         h("div", { class: "hat-name", text: open ? hat.name : `rank ${hat.rank}` }),
       );
-      tile.addEventListener("click", () => {
+      press(tile, () => {
         this.click();
         if (!open) {
           toast(`${hat.name} unlocks at rank ${hat.rank}.`, 2200);
@@ -902,7 +1047,7 @@ export class App {
     this.mode = "menu";
     const sw = (key: keyof Settings, label: string) => {
       const s = h("button", { class: `switch ${this.profile.settings[key] ? "on" : ""}`, "aria-label": label });
-      s.addEventListener("click", () => {
+      press(s, () => {
         const on = !this.profile.settings[key];
         this.setSetting(key, on);
         s.classList.toggle("on", on);
@@ -912,7 +1057,7 @@ export class App {
     };
     let armed = false;
     const reset = h("button", { class: "linkbtn", text: "reset my progress" });
-    reset.addEventListener("click", () => {
+    press(reset, () => {
       if (!armed) {
         armed = true;
         reset.textContent = "sure? tap again to reset";
@@ -927,7 +1072,7 @@ export class App {
       this.showSettings();
     });
     const privacy = h("button", { class: "linkbtn", text: "privacy policy" });
-    privacy.addEventListener("click", () => native.openUrl("https://junglebox.aaronmorais.com/privacy.html"));
+    press(privacy, () => native.openUrl("https://junglebox.aaronmorais.com/privacy.html"));
     this.set(
       this.sky(
         h(

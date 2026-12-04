@@ -8,7 +8,11 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
     private var webView: WKWebView?
     private let files = BundleFiles()
     private let content = WKUserContentController()
-    private let sky = UIColor(red: 0.086, green: 0.533, blue: 0.847, alpha: 1)
+    /// The lime green of the 2012 TapA Studios splash.
+    private let lime = UIColor(red: 0.612, green: 0.745, blue: 0.008, alpha: 1)
+    /// The splash, held over the game until the game says it is ready.
+    private var splash: UIImageView?
+    private let launched = Date()
 
     private let lightTap = UIImpactFeedbackGenerator(style: .light)
     private let mediumTap = UIImpactFeedbackGenerator(style: .medium)
@@ -18,7 +22,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = sky
+        view.backgroundColor = lime
 
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(files, forURLScheme: BundleFiles.scheme)
@@ -32,11 +36,18 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
         let web = WKWebView(frame: view.bounds, configuration: config)
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         web.navigationDelegate = self
-        web.isOpaque = false
-        web.backgroundColor = sky
-        web.scrollView.backgroundColor = sky
+        // Opaque, so the system never has to blend a full screen of game with
+        // whatever is behind it. The splash covers the page until it has drawn.
+        web.isOpaque = true
+        web.backgroundColor = lime
+        web.underPageBackgroundColor = lime
+        web.scrollView.backgroundColor = lime
         web.scrollView.isScrollEnabled = false
         web.scrollView.bounces = false
+        web.scrollView.bouncesZoom = false
+        web.scrollView.minimumZoomScale = 1
+        web.scrollView.maximumZoomScale = 1
+        web.scrollView.pinchGestureRecognizer?.isEnabled = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.allowsLinkPreview = false
         web.allowsBackForwardNavigationGestures = false
@@ -45,8 +56,36 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
         #endif
         view.addSubview(web)
         webView = web
+
+        // The same picture as the launch screen, in the same place, so the
+        // splash simply stays up while the game loads underneath.
+        let cover = UIImageView(image: UIImage(named: "Splash"))
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.backgroundColor = lime
+        cover.frame = view.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.isUserInteractionEnabled = true
+        view.addSubview(cover)
+        splash = cover
+        // If the page never reports in, do not sit on the splash forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.hideSplash() }
+
         loadGame()
         lightTap.prepare()
+    }
+
+    /// Fades the splash away. It always gets its moment, the way it did in 2012.
+    private func hideSplash() {
+        guard let cover = splash else { return }
+        splash = nil
+        let scripted = ProcessInfo.processInfo.arguments.contains("-jbquery")
+        let wait = scripted ? 0 : max(0, 1.7 - Date().timeIntervalSince(launched))
+        UIView.animate(withDuration: scripted ? 0.01 : 0.45, delay: wait, options: [.curveEaseInOut], animations: {
+            cover.alpha = 0
+        }, completion: { _ in
+            cover.removeFromSuperview()
+        })
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -106,6 +145,8 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
+        case "ready":
+            hideSplash()
         case "haptic":
             playHaptic(body["kind"] as? String ?? "light")
         case "save":

@@ -42,13 +42,22 @@ export const TUNING = {
   hearts: 3,
   maxHearts: 5,
   /** How close a touch must be to an animal to pick it up. */
-  grabRadius: 48,
-  /** How close a held animal must be to a box centre to drop into it. */
-  dropRadius: 62,
-  /** A held animal floats this far above the finger so you can see it. */
+  grabRadius: 50,
+  /** A touch this close to an animal is on its body, whatever else is under it. */
+  bodyRadius: 30,
+  /** How close a held animal (or the finger carrying it) must be to a box centre to drop into it. */
+  dropRadius: 66,
+  /** The right box pulls a little harder than the others, so a near miss lands where it was meant to. */
+  homePull: 0.85,
+  /** A held animal floats this far above a finger so you can see it. A mouse carries it dead centre. */
   liftY: 36,
+  /** The box itself. */
   boxHalfW: 54,
   boxHalfH: 52,
+  /** How far from a box centre a tap still counts. Fingers land low, so there is more room below. */
+  tapHalfW: 72,
+  tapUp: 60,
+  tapDown: 78,
   /** Seconds a slot is empty while a shipped box is swapped for a new one. */
   swapTime: 0.5,
   freezeTime: 5,
