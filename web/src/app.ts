@@ -135,8 +135,25 @@ export class App {
     if (this.params.has("rec")) {
       const rec = (this.dragRec = new DragRecorder());
       this.rec = { summary: () => rec.summary(this.paces), clear: () => rec.clear() };
+      // One button, so that handing a recording over needs no console.
+      const copy = h("button", { id: "rec-copy" }, "Copy drag recording");
+      copy.addEventListener("click", () => {
+        const text = JSON.stringify(rec.summary(this.paces));
+        const done = () => toast("Copied. Paste it to Claude.", 2600);
+        const byHand = () => {
+          const box = h("textarea", {}) as HTMLTextAreaElement;
+          box.value = text;
+          document.body.append(box);
+          box.select();
+          document.execCommand("copy");
+          box.remove();
+          done();
+        };
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, byHand);
+        else byHand();
+      });
+      document.body.append(copy);
     }
-    if (this.params.has("lead")) for (const pace of Object.values(this.paces)) pace.lead = Number(this.params.get("lead")) || 0;
     if (this.params.has("still")) document.documentElement.classList.add("still");
     if (this.params.has("probe")) this.startProbe();
     const demo = this.params.get("demo");
@@ -338,11 +355,25 @@ export class App {
         for (const part of bundle) {
           const q = this.view.toStage(part.clientX, part.clientY);
           finger.aim(q.x, q.y, part.timeStamp);
+          this.dragRec?.move(e.pointerId, q.x, q.y, part.timeStamp, part === bundle[0]);
         }
       } else {
         finger.aim(p.x, p.y, e.timeStamp);
+        this.dragRec?.move(e.pointerId, p.x, p.y, e.timeStamp, true);
       }
     });
+    if (this.params.has("rec") && "onpointerrawupdate" in window) {
+      // Only listened to while recording, to learn whether these would make a better source.
+      c.addEventListener("pointerrawupdate", (raw) => {
+        const e = raw as PointerEvent;
+        if (!fingers.has(e.pointerId)) return;
+        const bundle = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+        for (const part of bundle.length > 1 ? bundle : [e]) {
+          const q = this.view.toStage(part.clientX, part.clientY);
+          this.dragRec?.raw(e.pointerId, q.x, q.y, part.timeStamp);
+        }
+      });
+    }
     const up = (e: PointerEvent) => {
       const finger = fingers.get(e.pointerId);
       fingers.delete(e.pointerId);
@@ -411,9 +442,9 @@ export class App {
       }
     }
     if (this.dragRec && sim && running) {
-      let carrying: Glide | undefined;
-      for (const a of sim.animals) if (a.held && !carrying) carrying = this.fingers.get(a.touch);
-      this.dragRec.frame(now, carrying, carrying?.real);
+      const held = sim.animals.find((a) => a.held && this.fingers.has(a.touch));
+      const carrying = held ? this.fingers.get(held.touch) : undefined;
+      this.dragRec.frame(now, held?.touch, carrying, carrying?.real);
     }
     if (sim && running) {
       this.acc += dt;

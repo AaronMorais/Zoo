@@ -282,6 +282,9 @@ svg { display: block; }
 }
 #boot.gone { opacity: 0; pointer-events: none; }
 
+/* Only with ?rec=1, for handing over a recording of how the pointer behaved. */
+#rec-copy { position: fixed; left: 50%; bottom: calc(var(--sb) + 10px); transform: translateX(-50%); z-index: 40; padding: 9px 18px; border-radius: 99px; background: #1d1a2b; color: #fff; font-size: 15px; font-weight: 600; opacity: .9; box-shadow: 0 3px 10px rgba(0,0,0,.35); }
+
 /* ---- Desktop niceties ------------------------------------------------------------------ */
 
 @media (hover: hover) and (pointer: fine) {
