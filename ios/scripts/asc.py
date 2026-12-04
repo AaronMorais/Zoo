@@ -5,6 +5,9 @@ Env: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (path to the .p8), BUNDLE_ID, APP_N
 Commands:
   prepare          register the bundle id if needed, wait for the app record, print team_id / app_id
   testers APP_ID   make sure an internal TestFlight group exists with every team user in it
+  listing          fill in the App Store page from store/listing.json and store/screenshots/:
+                   text, category, age rating, price (free), review contact, pictures, build.
+                   Every step reports and carries on, so one refusal does not stop the rest.
 """
 import json
 import os
@@ -85,6 +88,36 @@ def call(method, path, body=None, ok=()):
         raise SystemExit("App Store Connect %s %s failed: HTTP %s %s" % (method, path, e.code, detail))
 
 
+def req(method, path, body=None, base=API):
+    """Like call(), but never stops the script: returns (status, parsed body or text)."""
+    r = urllib.request.Request(
+        (base + path) if path.startswith("/") else path,
+        method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + token(), "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(r, timeout=90) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode(errors="replace")
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"raw": raw[:800]}
+
+
+def step(title, status, body, good=(200, 201, 204)):
+    """Prints one line per step, with Apple's own words when it says no."""
+    if status in good:
+        print("ok    %s" % title)
+        return True
+    detail = "; ".join("%s (%s)" % (e.get("detail") or e.get("title"), e.get("code")) for e in (body or {}).get("errors", [])) or str(body)[:400]
+    print("FAIL  %s: HTTP %s %s" % (title, status, detail))
+    return False
+
+
 def out(k, v):
     print("%s=%s" % (k, v))
     if os.environ.get("GITHUB_OUTPUT"):
@@ -152,11 +185,198 @@ def testers(app_id):
         print("tester %s: %s" % (email, "already there" if "skipped" in r else "added"))
 
 
+def listing():
+    import hashlib
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[2] / "store"
+    text = json.loads((root / "listing.json").read_text())
+    bundle = os.environ["BUNDLE_ID"]
+    code, r = req("GET", "/apps?filter[bundleId]=%s" % bundle)
+    if not step("find the app", code, r) or not r["data"]:
+        raise SystemExit("No app record for %s" % bundle)
+    app = r["data"][0]["id"]
+    locale = text.get("locale", "en-US")
+
+    # ---- App information: subtitle, privacy link, category, age rating ----
+    code, r = req("GET", "/apps/%s/appInfos" % app)
+    step("read app information", code, r)
+    infos = r.get("data", [])
+    info = next((i for i in infos if i["attributes"].get("appStoreState") in (None, "PREPARE_FOR_SUBMISSION") or i["attributes"].get("state") == "PREPARE_FOR_SUBMISSION"), infos[0] if infos else None)
+    if info:
+        iid = info["id"]
+        code, r = req("GET", "/appInfos/%s/appInfoLocalizations" % iid)
+        locs = r.get("data", [])
+        loc = next((l for l in locs if l["attributes"].get("locale") == locale), locs[0] if locs else None)
+        if loc:
+            code, r = req("PATCH", "/appInfoLocalizations/%s" % loc["id"], {"data": {"type": "appInfoLocalizations", "id": loc["id"], "attributes": {
+                "subtitle": text["subtitle"], "privacyPolicyUrl": text["privacyUrl"]}}})
+            step("subtitle and privacy policy link", code, r)
+        cats = {"primaryCategory": text["category"]}
+        for k, v in zip(("primarySubcategoryOne", "primarySubcategoryTwo"), text.get("subcategories", [])):
+            cats[k] = v
+        code, r = req("PATCH", "/appInfos/%s" % iid, {"data": {"type": "appInfos", "id": iid, "relationships": {
+            k: {"data": {"type": "appCategories", "id": v}} for k, v in cats.items()}}})
+        step("category %s" % ", ".join(cats.values()), code, r)
+
+        code, r = req("GET", "/appInfos/%s/ageRatingDeclaration" % iid)
+        if step("read the age rating form", code, r) and r.get("data"):
+            form = r["data"]
+            answers = {}
+            for key, value in form["attributes"].items():
+                # Nothing in the game needs a warning: every "how much" is none, every yes/no is no.
+                if key in ("kidsAgeBand", "ageRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverride", "developerAgeRatingInfoUrl"):
+                    continue
+                if isinstance(value, bool) or key in ("gambling", "unrestrictedWebAccess", "lootBox", "advertising", "messagingAndChat", "userGeneratedContent", "parentalControls", "ageAssurance", "healthOrWellnessTopics", "socialNetworking"):
+                    answers[key] = False
+                else:
+                    answers[key] = "NONE"
+            code, r = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": answers}})
+            if not step("age rating: nothing to declare (%d answers)" % len(answers), code, r):
+                # Some answers may not take these values. Send them one at a time and keep what sticks.
+                kept = 0
+                for key, value in answers.items():
+                    c2, r2 = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": {key: value}}})
+                    if c2 in (200, 201):
+                        kept += 1
+                    else:
+                        alt = "NONE" if value is False else False
+                        c3, r3 = req("PATCH", "/ageRatingDeclarations/%s" % form["id"], {"data": {"type": "ageRatingDeclarations", "id": form["id"], "attributes": {key: alt}}})
+                        if c3 in (200, 201):
+                            kept += 1
+                        else:
+                            step("age rating answer %s" % key, c3, r3)
+                print("ok    age rating: %d of %d answers set one by one" % (kept, len(answers)))
+
+    code, r = req("PATCH", "/apps/%s" % app, {"data": {"type": "apps", "id": app, "attributes": {"contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}}})
+    step("content rights: no third-party content", code, r)
+
+    # ---- The version: text, copyright, release by hand, build ----
+    code, r = req("GET", "/apps/%s/appStoreVersions?filter[platform]=IOS&limit=10" % app)
+    step("read versions", code, r)
+    versions = r.get("data", [])
+    version = next((v for v in versions if (v["attributes"].get("appVersionState") or v["attributes"].get("appStoreState")) in ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED")), versions[0] if versions else None)
+    if not version:
+        raise SystemExit("No editable version found")
+    vid = version["id"]
+    print("version %s is %s" % (version["attributes"].get("versionString"), version["attributes"].get("appVersionState") or version["attributes"].get("appStoreState")))
+    code, r = req("PATCH", "/appStoreVersions/%s" % vid, {"data": {"type": "appStoreVersions", "id": vid, "attributes": {"copyright": text["copyright"], "releaseType": text.get("releaseType", "MANUAL")}}})
+    step("copyright, and release by hand after approval", code, r)
+
+    code, r = req("GET", "/appStoreVersions/%s/appStoreVersionLocalizations" % vid)
+    vlocs = r.get("data", [])
+    vloc = next((l for l in vlocs if l["attributes"].get("locale") == locale), vlocs[0] if vlocs else None)
+    if vloc:
+        code, r = req("PATCH", "/appStoreVersionLocalizations/%s" % vloc["id"], {"data": {"type": "appStoreVersionLocalizations", "id": vloc["id"], "attributes": {
+            "description": text["description"], "keywords": text["keywords"], "supportUrl": text["supportUrl"],
+            "marketingUrl": text["marketingUrl"], "promotionalText": text["promotionalText"]}}})
+        step("description, keywords, links, promotional text", code, r)
+
+    code, r = req("GET", "/builds?filter[app]=%s&sort=-uploadedDate&limit=10" % app)
+    step("read builds", code, r)
+    builds = [b for b in r.get("data", []) if b["attributes"].get("processingState") == "VALID" and not b["attributes"].get("expired")]
+    want = os.environ.get("BUILD_NUMBER", "")
+    if want:
+        builds = [b for b in builds if b["attributes"].get("version") == want] or builds
+    if builds:
+        b = builds[0]
+        code, r = req("PATCH", "/appStoreVersions/%s/relationships/build" % vid, {"data": {"type": "builds", "id": b["id"]}})
+        step("attach build %s" % b["attributes"].get("version"), code, r)
+        code, r = req("PATCH", "/builds/%s" % b["id"], {"data": {"type": "builds", "id": b["id"], "attributes": {"usesNonExemptEncryption": False}}})
+        step("build %s: no export-controlled encryption" % b["attributes"].get("version"), code, r, good=(200, 201, 204, 409))
+    else:
+        print("FAIL  no processed build to attach yet")
+
+    # ---- App Review contact ----
+    # The contact name, phone and email are typed into App Store Connect by hand.
+    # This repo is public, so they do not belong in it.
+    detail = {"demoAccountRequired": False, "notes": text["reviewNotes"]}
+    code, r = req("GET", "/appStoreVersions/%s/appStoreReviewDetail" % vid)
+    if code == 200 and r.get("data"):
+        rid = r["data"]["id"]
+        code, r = req("PATCH", "/appStoreReviewDetails/%s" % rid, {"data": {"type": "appStoreReviewDetails", "id": rid, "attributes": detail}})
+    else:
+        code, r = req("POST", "/appStoreReviewDetails", {"data": {"type": "appStoreReviewDetails", "attributes": detail,
+                      "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}}}}})
+    step("App Review notes, no sign-in needed", code, r)
+
+    # ---- Price: free, everywhere ----
+    code, r = req("GET", "/apps/%s/appPricePoints?filter[territory]=USA&limit=200" % app)
+    free = next((p for p in r.get("data", []) if float(p["attributes"].get("customerPrice") or 1) == 0.0), None)
+    if step("read price points", code, r) and free:
+        code, r = req("POST", "/appPriceSchedules", {
+            "data": {"type": "appPriceSchedules", "relationships": {
+                "app": {"data": {"type": "apps", "id": app}},
+                "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                "manualPrices": {"data": [{"type": "appPrices", "id": "${free}"}]}}},
+            "included": [{"type": "appPrices", "id": "${free}", "attributes": {"startDate": None},
+                          "relationships": {"appPricePoint": {"data": {"type": "appPricePoints", "id": free["id"]}}}}]})
+        step("price: free", code, r)
+
+    code, r = req("GET", "/apps/%s/appAvailabilityV2" % app)
+    if code == 200 and r.get("data"):
+        print("ok    availability is already set up")
+    else:
+        code, r = req("GET", "/territories?limit=200")
+        places = [t["id"] for t in r.get("data", [])]
+        if step("read the list of countries (%d)" % len(places), code, r) and places:
+            code, r = req("POST", "/appAvailabilities", base=API.replace("/v1", "/v2"), body={
+                "data": {"type": "appAvailabilities", "attributes": {"availableInNewTerritories": True}, "relationships": {
+                    "app": {"data": {"type": "apps", "id": app}},
+                    "territoryAvailabilities": {"data": [{"type": "territoryAvailabilities", "id": "${%s}" % t} for t in places]}}},
+                "included": [{"type": "territoryAvailabilities", "id": "${%s}" % t, "attributes": {"available": True},
+                              "relationships": {"territory": {"data": {"type": "territories", "id": t}}}} for t in places]})
+            step("availability: every country", code, r)
+
+    # ---- Pictures ----
+    shots = sorted((root / "screenshots").glob("*.png")) if (root / "screenshots").is_dir() else []
+    if vloc and shots:
+        kind = text.get("screenshotType", "APP_IPHONE_67")
+        code, r = req("GET", "/appStoreVersionLocalizations/%s/appScreenshotSets" % vloc["id"])
+        sets = r.get("data", [])
+        sset = next((x for x in sets if x["attributes"].get("screenshotDisplayType") == kind), None)
+        if not sset:
+            code, r = req("POST", "/appScreenshotSets", {"data": {"type": "appScreenshotSets", "attributes": {"screenshotDisplayType": kind},
+                          "relationships": {"appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": vloc["id"]}}}}})
+            if step("make the screenshot set %s" % kind, code, r):
+                sset = r["data"]
+        if sset:
+            code, r = req("GET", "/appScreenshotSets/%s/appScreenshots" % sset["id"])
+            for old in r.get("data", []):
+                c2, r2 = req("DELETE", "/appScreenshots/%s" % old["id"])
+                step("remove old picture %s" % old["attributes"].get("fileName"), c2, r2)
+            for path in shots:
+                data = path.read_bytes()
+                code, r = req("POST", "/appScreenshots", {"data": {"type": "appScreenshots", "attributes": {"fileName": path.name, "fileSize": len(data)},
+                              "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": sset["id"]}}}}})
+                if not step("reserve %s" % path.name, code, r):
+                    continue
+                sid = r["data"]["id"]
+                sent = True
+                for op in r["data"]["attributes"].get("uploadOperations", []):
+                    part = data[op["offset"]:op["offset"] + op["length"]]
+                    up = urllib.request.Request(op["url"], method=op["method"], data=part, headers={h["name"]: h["value"] for h in op.get("requestHeaders", [])})
+                    try:
+                        urllib.request.urlopen(up, timeout=180).read()
+                    except urllib.error.HTTPError as e:
+                        sent = False
+                        print("FAIL  send %s: HTTP %s %s" % (path.name, e.code, e.read().decode(errors="replace")[:200]))
+                if sent:
+                    code, r = req("PATCH", "/appScreenshots/%s" % sid, {"data": {"type": "appScreenshots", "id": sid, "attributes": {
+                        "uploaded": True, "sourceFileChecksum": hashlib.md5(data).hexdigest()}}})
+                    step("picture %s" % path.name, code, r)
+    else:
+        print("note  no pictures in store/screenshots yet")
+    print("done")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "prepare":
         prepare()
     elif cmd == "testers" and len(sys.argv) > 2:
         testers(sys.argv[2])
+    elif cmd == "listing":
+        listing()
     else:
         raise SystemExit(__doc__)

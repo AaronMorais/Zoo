@@ -1,6 +1,6 @@
 # App Store listing for Jungle Box
 
-Everything below is ready to paste into App Store Connect. Character limits are in brackets.
+What the App Store page says. Character limits are in brackets. `listing.json` holds the same text for the script that fills in App Store Connect (`ios/scripts/asc.py listing`, run by the "Store listing" workflow).
 
 ## Basics
 
@@ -9,7 +9,7 @@ Everything below is ready to paste into App Store Connect. Character limits are 
 - **Subtitle** [30]: Box the animals. Not the pig!
 - **Bundle ID**: com.aaronmorais.junglebox
 - **SKU**: junglebox
-- **Primary language**: English (Canada)
+- **Primary language**: English (U.S.)
 - **Category**: Games. Subcategories: Casual, Family
 - **Price**: Free, all countries
 - **Age rating**: 4+ (answer "None" to every content question)

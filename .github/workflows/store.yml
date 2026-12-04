@@ -1,0 +1,29 @@
+name: Store listing
+# Fills in the App Store page (text, category, age rating, price, pictures,
+# build) from store/. Run by hand. It never submits anything for review.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number to attach (blank for the newest)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  listing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q pyjwt cryptography
+      - name: Fill in App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          BUNDLE_ID: com.aaronmorais.junglebox
+          BUILD_NUMBER: ${{ inputs.build }}
+        run: |
+          printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8"
+          ASC_KEY_PATH="$RUNNER_TEMP/key.p8" python ios/scripts/asc.py listing
