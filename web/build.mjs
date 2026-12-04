@@ -25,33 +25,37 @@ if (args.has("--test")) {
   process.exit(0);
 }
 
+// dist/        the website: the landing page, privacy and support (from site/)
+// dist/play/   the game itself (from static/ and src/). The iOS app bundles this folder.
 await rm("dist", { recursive: true, force: true });
-await mkdir("dist", { recursive: true });
-await cp("static", "dist", { recursive: true });
-await build({
-  entryPoints: ["src/main.ts"],
-  outfile: "dist/game.js",
+await mkdir("dist/play", { recursive: true });
+await cp("site", "dist", { recursive: true });
+await cp("static", "dist/play", { recursive: true });
+const common = {
   bundle: true,
   format: "iife",
   target: ["es2019", "safari14"],
   minify: !args.has("--debug"),
   sourcemap: args.has("--debug") ? "inline" : false,
   logLevel: "warning",
-});
+};
+await build({ ...common, entryPoints: ["src/main.ts"], outfile: "dist/play/game.js" });
+await build({ ...common, entryPoints: ["src/landing.ts"], outfile: "dist/landing.js" });
 
-// Stamp the bundle hash into index.html so browsers never serve a stale game.js.
-const js = await readFile("dist/game.js");
+// Stamp the bundle hash into the pages so browsers never serve a stale script.
+const js = await readFile("dist/play/game.js");
 const hash = createHash("sha256").update(js).digest("hex").slice(0, 10);
-let html = await readFile("dist/index.html", "utf8");
-html = html.replaceAll("__BUILD__", hash);
-await writeFile("dist/index.html", html);
+for (const page of ["dist/play/index.html", "dist/index.html"]) {
+  const html = await readFile(page, "utf8");
+  await writeFile(page, html.replaceAll("__BUILD__", hash));
+}
 console.log(`built dist/ (game.js ${(js.length / 1024).toFixed(0)} KB, build ${hash})`);
 
 if (args.has("--serve")) {
   const types = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".png": "image/png", ".svg": "image/svg+xml", ".mp3": "audio/mpeg", ".woff2": "font/woff2",
-    ".json": "application/json", ".webmanifest": "application/manifest+json", ".ico": "image/x-icon",
+    ".json": "application/json", ".webmanifest": "application/manifest+json", ".ico": "image/x-icon", ".jpg": "image/jpeg",
   };
   createServer(async (req, res) => {
     try {

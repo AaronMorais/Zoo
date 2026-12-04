@@ -1,5 +1,5 @@
 # Rebuilds the 2012 TapA Studios splash for today's wide screens.
-#   python3 tools/make-splash.py <the 2012 Default@2x.png> static/tapa-splash.jpg
+#   python3 tools/make-splash.py <the 2012 Default@2x.png> static/tapa-splash.jpg site/tapa-logo.jpg
 # The 2012 picture is on the legacy-2014 branch, at Zoo/Zoo/Resources/Default@2x.png.
 # The hand drawing is lifted off its lime paper as a multiply layer, then laid
 # on a fresh, wider sheet with the same paper colour, grid and vignette.
@@ -7,6 +7,8 @@ import sys, os
 import numpy as np
 from PIL import Image, ImageFilter
 src_path, out_path = sys.argv[1], sys.argv[2]
+# Optional third file: just the drawing on white, to lay over any lime background with "multiply".
+logo_path = sys.argv[3] if len(sys.argv) > 3 else None
 src=Image.open(src_path).convert('RGB').rotate(90, expand=True)
 I=np.asarray(src).astype(np.float64)
 R,G,B=I[...,0],I[...,1],I[...,2]
@@ -45,6 +47,11 @@ W0,H0=1408,640; pad=(W0-W)//2
 L=np.ones((H0,W0,3)); L[:,pad:pad+W,:]=layer
 Limg=Image.fromarray((L*255).astype(np.uint8)).resize((W0*S,H0*S),Image.LANCZOS).filter(ImageFilter.UnsharpMask(radius=2.4,percent=150,threshold=1))
 L2=np.asarray(Limg).astype(np.float64)/255
+if logo_path:
+    x0,y0,x1,y1=(pad+96)*S,74*S,(pad+836)*S,556*S
+    logo=Limg.crop((x0,y0,x1,y1)).resize(((x1-x0)*3//4,(y1-y0)*3//4),Image.LANCZOS)
+    logo.save(logo_path,quality=86,optimize=True,progressive=True)
+    print("logo", logo.size, os.path.getsize(logo_path))
 paper=np.array([206.0,250.0,3.0])
 Hh,Ww=H0*S,W0*S
 grid=np.ones((Hh,Ww))

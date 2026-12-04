@@ -106,7 +106,7 @@ export class App {
     // The TapA Studios splash stays up for a beat, the way it did in 2012. Inside
     // the app the native side shows the same picture and decides when it fades.
     const splash = document.getElementById("boot");
-    const skip = native.isApp || this.params.has("demo") || this.params.has("screen") || this.params.has("nosplash");
+    const skip = native.isApp || this.params.has("demo") || this.params.has("screen") || this.params.has("nosplash") || this.params.has("attract") || this.params.has("lab");
     const hold = skip ? 0 : Math.max(0, 1600 - performance.now());
     window.setTimeout(() => {
       if (native.isApp) splash?.remove();
@@ -123,6 +123,7 @@ export class App {
     const demo = this.params.get("demo");
     const screen = this.params.get("screen");
     if (this.params.has("lab")) this.startLab();
+    else if (this.params.has("attract")) this.startAttract();
     else if (demo) this.startGame((this.params.get("depot") as DepotId) || this.depot, demo);
     else if (screen === "missions") this.showMissions();
     else if (screen === "hats") this.showHats();
@@ -172,9 +173,39 @@ export class App {
   }
 
   private applySettings(): void {
-    this.audio.musicOn = this.profile.settings.music;
-    this.audio.sfxOn = this.profile.settings.sfx;
-    native.hapticsOn = this.profile.settings.haptics;
+    const attract = this.params.has("attract");
+    this.audio.musicOn = this.profile.settings.music && !attract;
+    this.audio.sfxOn = this.profile.settings.sfx && !attract;
+    native.hapticsOn = this.profile.settings.haptics && !attract;
+  }
+
+  /**
+   * The show reel on the website's front page: the game plays itself, silently,
+   * a little of each level, for ever.
+   */
+  private attractStep = 0;
+  private startAttract(): void {
+    const reel: [DepotId, number, number][] = [
+      ["classic", 2, 118],
+      ["twin", 3, 84],
+      ["bend", 2, 150],
+      ["classic", 8, 150],
+      ["twin", 1, 120],
+      ["bend", 1, 96],
+    ];
+    const next = () => {
+      const [depot, seed, ff] = reel[this.attractStep++ % reel.length];
+      this.params.set("seed", String(seed));
+      this.params.set("ff", String(ff));
+      this.canvas.style.opacity = "0";
+      window.setTimeout(() => {
+        this.startGame(depot, "show");
+        this.canvas.style.opacity = "1";
+      }, 260);
+    };
+    this.canvas.style.transition = "opacity .25s";
+    next();
+    window.setInterval(next, 21000);
   }
 
   private setSetting(key: keyof Settings, value: boolean): void {
@@ -555,6 +586,7 @@ export class App {
   private finishRun(): void {
     const sim = this.sim;
     if (!sim) return;
+    if (this.params.has("attract")) return;
     this.mode = "results";
     const summary = this.bot ? null : applyRun(this.profile, this.depot, sim.stats);
     if (summary) this.save();
