@@ -101,7 +101,10 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
         // given state. The build uses it to take screenshots in the simulator.
         let arguments = ProcessInfo.processInfo.arguments
         if let index = arguments.firstIndex(of: "-jbquery"), index + 1 < arguments.count {
-            address += "?" + arguments[index + 1]
+            // A scripted start is the build testing itself, not somebody playing,
+            // so it is kept out of the count of who plays (web/src/game/stats.ts).
+            let query = arguments[index + 1]
+            address += "?" + (query.isEmpty ? "quiet=1" : query + "&quiet=1")
         }
         guard let url = URL(string: address) else { return }
         webView?.load(URLRequest(url: url))

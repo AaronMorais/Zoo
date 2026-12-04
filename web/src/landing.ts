@@ -4,11 +4,27 @@
 
 import { boxOpenSvg } from "./art/props";
 import { logoSvg, portrait } from "./art/ui";
+import { stats, watchPage } from "./game/stats";
 
 const APP_ID = "6842727192";
 const STORE_URL = `https://apps.apple.com/app/id${APP_ID}`;
 
 const $ = (id: string) => document.getElementById(id);
+
+// ---- Who came by, and from where. See game/stats.ts. ----------------------------
+
+stats.start("site", document.documentElement.dataset.build ?? "", new URLSearchParams(location.search), location);
+watchPage(stats);
+stats.note("view", { page: location.pathname, robot: navigator.webdriver === true }, true);
+document.addEventListener("click", (e) => {
+  const link = (e.target as HTMLElement | null)?.closest?.("a");
+  if (!link) return;
+  const what = link.id === "store" ? "store" : link.classList.contains("screen-link") ? "screen" : link.classList.contains("btn") ? "play" : "";
+  if (what) {
+    stats.note("cta", { what });
+    stats.flush();
+  }
+});
 
 // ---- Art -----------------------------------------------------------------------
 

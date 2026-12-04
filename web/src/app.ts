@@ -27,6 +27,7 @@ import { boxOpenSvg, heartSvg } from "./art/props";
 import { GameAudio } from "./game/audio";
 import { DragRecorder } from "./game/dragrec";
 import { native } from "./game/native";
+import { stats, watchPage } from "./game/stats";
 import { SpriteBank } from "./game/sprites";
 import { GameView, Insets } from "./game/view";
 import { h, hideToast, onTap as press, toast } from "./ui/dom";
@@ -55,6 +56,12 @@ export class App {
   /** With ?rec=1: a record of how each carry went, for tuning on a real machine. See game/dragrec.ts. */
   rec: { summary(): Record<string, unknown>; clear(): void } | null = null;
   private dragRec: DragRecorder | null = null;
+  /** The kind of pointer that last touched the stage. */
+  private pointer = "touch";
+  /** The last menu screen counted, so that a screen redrawing itself is not counted twice. */
+  private lastSeen = "";
+  /** How the frames of this run went, for the note sent when it ends. */
+  private pace = { frames: 0, seconds: 0, slow: 0 };
   /** True while the title screen is the one showing. */
   private atHome = false;
   private layoutQueued = false;
@@ -89,6 +96,23 @@ export class App {
     this.applySettings();
     this.audio.init();
     this.bindInput();
+    // Who is playing, on what. See game/stats.ts for what that does and does not mean.
+    const platform = native.isApp ? "ios" : location.hostname === "appassets.androidplatform.net" ? "android" : "web";
+    stats.start(platform, document.documentElement.dataset.build ?? "", this.params, location);
+    watchPage(stats);
+    stats.note(
+      "open",
+      {
+        runs: this.profile.totals.runs,
+        rank: rankForXp(this.profile.xp).rank,
+        best: Math.max(0, ...Object.values(this.profile.best).map((b) => b ?? 0)),
+        hat: this.profile.hat,
+        app: window.__JB_APP?.version ?? "",
+        installed: window.matchMedia?.("(display-mode: standalone)").matches === true,
+        robot: navigator.webdriver === true,
+      },
+      true,
+    );
     // Phone browsers resize the page as their toolbars come and go, and do not
     // always say so the same way. Listen to all of it, lay out once per frame.
     const relayout = () => this.queueLayout();
@@ -324,6 +348,8 @@ export class App {
         // Capture is a nicety. Dragging still works without it.
       }
       const p = this.view.toStage(e.clientX, e.clientY);
+      this.pointer = e.pointerType in this.paces ? e.pointerType : "touch";
+      stats.set("in", this.pointer);
       fingers.set(e.pointerId, new Glide(p.x, p.y, this.paces[e.pointerType] ?? this.paces.touch));
       // A fingertip hides what it touches, so the animal rides above it. A mouse
       // pointer hides nothing, so the animal sits right on it.
@@ -445,6 +471,11 @@ export class App {
       const held = sim.animals.find((a) => a.held && this.fingers.has(a.touch));
       const carrying = held ? this.fingers.get(held.touch) : undefined;
       this.dragRec.frame(now, held?.touch, carrying, carrying?.real);
+    }
+    if (sim && running && !this.bot) {
+      this.pace.frames++;
+      this.pace.seconds += raw;
+      if (raw > 0.034) this.pace.slow++;
     }
     if (sim && running) {
       this.acc += dt;
@@ -573,6 +604,8 @@ export class App {
     const sim = new GameSim(DEPOTS[depot], seed || 1);
     this.sim = sim;
     this.bot = demo ? new Bot(sim, BOT_SKILLS[demo] ?? BOT_SKILLS.good, 3) : null;
+    this.pace = { frames: 0, seconds: 0, slow: 0 };
+    if (!this.bot) stats.note("run_start", { depot });
     this.view.demo = this.bot !== null;
     this.view.attach(sim, this.profile.hat);
     this.acc = 0;
@@ -694,11 +727,47 @@ export class App {
   }
 
   private quit(): void {
+    if (this.sim && !this.bot && this.mode !== "results") stats.note("run_quit", this.runNote(this.sim), true);
     this.sim = null;
     this.bot = null;
     this.view.detach();
     this.audio.duck(false);
     this.showHome();
+  }
+
+  /** Counts a visit to one of the menu screens. */
+  private seen(name: string): void {
+    if (name !== this.lastSeen) stats.note("screen", { name });
+    this.lastSeen = name;
+  }
+
+  /** How a run went, for the counter: the score sheet, and how smoothly this device ran it. */
+  private runNote(sim: GameSim): Record<string, string | number | boolean> {
+    const t = sim.stats;
+    const hand = this.paces[this.pointer] ?? this.paces.touch;
+    const boxed = Object.values(t.boxed).reduce((a, b) => a + b, 0);
+    const powers = Object.values(t.powers).reduce((a, b) => a + b, 0);
+    return {
+      depot: this.depot,
+      score: sim.score,
+      round: sim.round,
+      secs: Math.round(sim.time),
+      boxed,
+      perfects: t.perfects,
+      streak: t.bestStreak,
+      heartsLost: t.heartsLost,
+      wrong: t.wrong + t.overfills + t.pigsBoxed,
+      escaped: t.escaped,
+      gold: t.goldBoxed,
+      powers,
+      fps: this.pace.seconds > 0 ? Math.round(this.pace.frames / this.pace.seconds) : 0,
+      slowPct: this.pace.frames > 0 ? Math.round((1000 * this.pace.slow) / this.pace.frames) / 10 : 0,
+      pointer: this.pointer,
+      // How often this pointer skips a frame, and how long the carry waits for it. See core/glide.ts.
+      skipPct: Math.round(hand.skip * 100),
+      waitMs: Math.round(hand.wait * 10) / 10,
+      dpr: Math.round(this.view.dpr * 100) / 100,
+    };
   }
 
   private finishRun(): void {
@@ -707,7 +776,11 @@ export class App {
     if (this.params.has("attract")) return;
     this.mode = "results";
     const summary = this.bot ? null : applyRun(this.profile, this.depot, sim.stats);
-    if (summary) this.save();
+    if (summary) {
+      this.save();
+      stats.note("run_end", { ...this.runNote(sim), newBest: summary.newBest, rank: summary.rankAfter.rank, runs: this.profile.totals.runs }, true);
+      if (summary.rankAfter.rank > summary.rankBefore.rank) stats.note("rank_up", { rank: summary.rankAfter.rank });
+    }
     this.audio.music("menu");
     this.showResults(
       summary ?? {
@@ -839,6 +912,7 @@ export class App {
   // ---- Home ----------------------------------------------------------------------------
 
   showHome(): void {
+    this.lastSeen = "";
     this.mode = "menu";
     this.sim = null;
     this.view.detach();
@@ -929,6 +1003,7 @@ export class App {
   }
 
   private showSecret(): void {
+    this.seen("secret");
     const sw = (key: "everything" | "meter", label: string) => {
       const s = h("button", { class: `switch ${this.profile.secret[key] ? "on" : ""}`, "aria-label": label });
       press(s, () => {
@@ -1120,6 +1195,7 @@ export class App {
   // ---- Missions and rank -----------------------------------------------------------------------
 
   showMissions(): void {
+    this.seen("missions");
     this.mode = "menu";
     const p = this.profile;
     const r = rankForXp(p.xp);
@@ -1189,6 +1265,7 @@ export class App {
   // ---- Hats ----------------------------------------------------------------------------------------
 
   showHats(): void {
+    this.seen("hats");
     this.mode = "menu";
     const grid = h("div", { class: "hats" });
     const model = ["penguin", "lion", "hippo", "elephant"] as const;
@@ -1218,6 +1295,7 @@ export class App {
   // ---- Settings --------------------------------------------------------------------------------------
 
   showSettings(): void {
+    this.seen("settings");
     this.mode = "menu";
     const sw = (key: keyof Settings, label: string) => {
       const s = h("button", { class: `switch ${this.profile.settings[key] ? "on" : ""}`, "aria-label": label });
@@ -1288,6 +1366,7 @@ export class App {
   // ---- How to play -----------------------------------------------------------------------------------
 
   showHowTo(page: number): void {
+    this.seen("howto");
     this.mode = "menu";
     const P = (r: Parameters<typeof portrait>[0], o: Parameters<typeof portrait>[1] = {}) => portrait(r, { ...o, key: `ht${page}${r}${o.gold ? "g" : ""}${o.expr ?? ""}` });
     const box = (s: (typeof SPECIES)[number]) => boxOpenSvg(s, `ht${page}`);

@@ -54,8 +54,21 @@ First release.
 
 ## App privacy answers
 
-- Do you or your third-party partners collect data from this app? **No.**
-- Result on the store page: "Data Not Collected".
+The game counts how it is used (see `web/stats/` and the privacy page). So the
+answer to "Do you or your third-party partners collect data from this app?" is
+**Yes**, with four kinds of data. For every one of them: used for **Analytics**
+only, **not linked** to the user's identity, **not used for tracking**.
+
+- Location: **Coarse Location** (country, region and city worked out from the IP address, which is not kept).
+- Usage Data: **Product Interaction** (opened, games started and finished, menus looked at).
+- Diagnostics: **Performance Data** (frame rate, slow frames, how the pointer reports).
+- Diagnostics: **Other Diagnostic Data** (script errors).
+
+Result on the store page: "Data Not Linked to You", with Location, Usage Data
+and Diagnostics. The same four are declared in `ios/JungleBox/PrivacyInfo.xcprivacy`.
+
+Builds up to 25 sent nothing, and "Data Not Collected" was true for them. These
+answers have to be in place before a build that counts is sent for review.
 
 ## App Review notes
 

@@ -1,0 +1,10 @@
+# How the counter is deployed: cd web/stats && npx wrangler deploy
+name = "junglebox-stats"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+routes = [{ pattern = "junglebox.aaronmorais.com/api/*", zone_name = "aaronmorais.com" }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "junglebox"
+database_id = "62ba2e6e-2644-4eb9-8404-d1835e237505"

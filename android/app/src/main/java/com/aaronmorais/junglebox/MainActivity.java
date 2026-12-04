@@ -167,7 +167,9 @@ public class MainActivity extends Activity {
         if (saved != null && web.restoreState(saved) != null) return;
         // `adb shell am start ... --es jbquery "demo=show&ff=30"` starts the game
         // in a given state. The build uses it to take screenshots.
-        web.loadUrl(query == null || query.isEmpty() ? HOME : HOME + "?" + query);
+        // A scripted start is the build testing itself, not somebody playing, so it
+        // is kept out of the count of who plays (web/src/game/stats.ts).
+        web.loadUrl(query == null ? HOME : HOME + "?" + (query.isEmpty() ? "quiet=1" : query + "&quiet=1"));
     }
 
     /** The page lays itself out around "safe areas". Tell it how wide the camera cut-out is. */

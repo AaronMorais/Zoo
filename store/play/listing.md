@@ -54,8 +54,11 @@ Jungle Box is a TapA Studios game. We started it in 2012 and finished it in 2026
 - **Ads**: No, the app does not contain ads.
 - **App access**: All functionality is available without special access.
 - **Content rating**: category Game. No to every question (violence, fear, sexuality, gambling, language, controlled substances, user interaction, sharing location, purchases). That comes out as Everyone / PEGI 3.
-- **Target audience**: 13 and over. To "could your store listing unintentionally appeal to children?", answer Yes (cartoon animals). Choosing an under-13 age group instead is also allowed, since the app has no ads and collects nothing, but it brings Google's Families policy paperwork with it.
-- **Data safety**: Does your app collect or share any of the required user data types? No.
+- **Target audience**: 13 and over. To "could your store listing unintentionally appeal to children?", answer Yes (cartoon animals). Choosing an under-13 age group instead brings Google's Families policy with it, which is stricter about counting how an app is used.
+- **Data safety**: the game counts how it is used (see `web/stats/` and the privacy page), so: collects data Yes, shares data No, encrypted in transit Yes, no way to ask for deletion because nothing is tied to a person. Data types, all collected for Analytics and not required to be tied to an account:
+  - Location: Approximate location (worked out from the IP address, which is not kept).
+  - App activity: App interactions.
+  - App info and performance: Diagnostics.
 - **Government apps, financial features, health**: none.
 - **News app, COVID-19 apps**: no.
 

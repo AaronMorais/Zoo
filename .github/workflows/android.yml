@@ -101,7 +101,8 @@ jobs:
             if [ -n "$query" ]; then
               adb shell "am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery '$query'"
             else
-              adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity
+              # An empty set of switches still marks the start as scripted, which keeps it out of the play count.
+              adb shell "am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery ''"
             fi
             sleep "$wait"
             if adb shell dumpsys window | grep mCurrentFocus | grep -q junglebox; then

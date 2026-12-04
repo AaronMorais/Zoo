@@ -4,6 +4,8 @@
     <!-- The buzz when an animal lands in its box. Nothing else is asked for:
          the game is bundled in the app and never goes online. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Only to tell the counter at junglebox.aaronmorais.com that the game was played. The game itself is all on the device. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"
