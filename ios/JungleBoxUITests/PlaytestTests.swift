@@ -71,6 +71,8 @@ final class PlaytestTests: XCTestCase {
     /// A plain launch, the way a player starts the app: the TapA Studios splash, then the title screen.
     func test0_Launch() {
         let app = XCUIApplication()
+        // Everything about the start is as a player gets it, except that it is not counted as one.
+        app.launchArguments = ["-jbquiet"]
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
         snap("check-launch-splash")

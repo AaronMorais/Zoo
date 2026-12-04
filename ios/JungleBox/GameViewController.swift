@@ -100,11 +100,14 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKScript
         // `-jbquery "demo=good&ff=30"` on the command line starts the game in a
         // given state. The build uses it to take screenshots in the simulator.
         let arguments = ProcessInfo.processInfo.arguments
+        // A start from the build's own tests is not somebody playing, so it is kept
+        // out of the count of who plays (web/src/game/stats.ts). That is every scripted
+        // start, and a plain one marked `-jbquiet`.
         if let index = arguments.firstIndex(of: "-jbquery"), index + 1 < arguments.count {
-            // A scripted start is the build testing itself, not somebody playing,
-            // so it is kept out of the count of who plays (web/src/game/stats.ts).
             let query = arguments[index + 1]
             address += "?" + (query.isEmpty ? "quiet=1" : query + "&quiet=1")
+        } else if arguments.contains("-jbquiet") {
+            address += "?quiet=1"
         }
         guard let url = URL(string: address) else { return }
         webView?.load(URLRequest(url: url))
