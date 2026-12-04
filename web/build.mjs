@@ -42,9 +42,12 @@ const common = {
 await build({ ...common, entryPoints: ["src/main.ts"], outfile: "dist/play/game.js" });
 await build({ ...common, entryPoints: ["src/landing.ts"], outfile: "dist/landing.js" });
 
-// Stamp the bundle hash into the pages so browsers never serve a stale script.
+// Stamp a hash of the scripts and styles into the pages, so browsers never
+// serve a stale copy of either after a change to any of them.
 const js = await readFile("dist/play/game.js");
-const hash = createHash("sha256").update(js).digest("hex").slice(0, 10);
+const stamp = createHash("sha256").update(js);
+for (const file of ["dist/play/style.css", "dist/landing.js", "dist/site.css"]) stamp.update(await readFile(file));
+const hash = stamp.digest("hex").slice(0, 10);
 for (const page of ["dist/play/index.html", "dist/index.html"]) {
   const html = await readFile(page, "utf8");
   await writeFile(page, html.replaceAll("__BUILD__", hash));

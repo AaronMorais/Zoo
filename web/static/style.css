@@ -162,7 +162,8 @@ svg { display: block; }
 
 /* ---- Overlays (pause, results, rank up) ---------------------------------------- */
 
-.dim { position: absolute; inset: 0; background: rgba(20,18,40,.72); display: flex; align-items: center; justify-content: center; padding: calc(var(--st) + var(--u) * 3) calc(var(--sr) + var(--u) * 4) calc(var(--sb) + var(--u) * 3) calc(var(--sl) + var(--u) * 4); animation: fade .18s; }
+/* Cards sit above whatever screen is showing, including the parts of it that have a z-index of their own. */
+.dim { position: absolute; inset: 0; z-index: 10; background: rgba(20,18,40,.72); display: flex; align-items: center; justify-content: center; padding: calc(var(--st) + var(--u) * 3) calc(var(--sr) + var(--u) * 4) calc(var(--sb) + var(--u) * 3) calc(var(--sl) + var(--u) * 4); animation: fade .18s; }
 @keyframes fade { from { opacity: 0; } }
 .dim .card { animation: rise .28s cubic-bezier(.2,1.3,.4,1); max-height: 100%; }
 @keyframes rise { from { transform: translateY(calc(var(--u) * 6)) scale(.94); opacity: 0; } }
