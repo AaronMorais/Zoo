@@ -87,6 +87,33 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # A fresh emulator is still settling in for its first few minutes, and when Google
+      # Play services restarts it takes any app that has a web view open down with it.
+      # That is the emulator, not the game, so a scene that was interrupted is run again.
+      - name: Write the picture script
+        run: |
+          cat > shot.sh <<'SH'
+          #!/bin/sh
+          # usage: shot.sh <picture name> <seconds to wait> [game switches]
+          name="$1"; wait="$2"; query="$3"
+          for try in 1 2 3; do
+            adb shell am force-stop com.aaronmorais.junglebox
+            if [ -n "$query" ]; then
+              adb shell "am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery '$query'"
+            else
+              adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity
+            fi
+            sleep "$wait"
+            if adb shell dumpsys window | grep mCurrentFocus | grep -q junglebox; then
+              adb exec-out screencap -p > "shots/$name.png"
+              echo "$name: on screen (try $try)" >> shots/notes.txt
+              exit 0
+            fi
+            echo "$name: Android stopped the app before the picture (try $try)" >> shots/notes.txt
+          done
+          adb exec-out screencap -p > "shots/$name.png"
+          SH
+          chmod +x shot.sh
       - name: Run it and take pictures
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -104,33 +131,17 @@ jobs:
             adb shell settings put system user_rotation 1
             adb shell settings put secure immersive_mode_confirmations confirmed
             adb logcat -c
-            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity
-            sleep 6
-            adb exec-out screencap -p > shots/0-splash.png
-            sleep 16
-            adb exec-out screencap -p > shots/1-title.png
-            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" > shots/focus-1.txt || true
+            ./shot.sh 0-splash 5
+            ./shot.sh 1-title 22
             adb shell input tap 1630 570
             sleep 8
             adb exec-out screencap -p > shots/1b-after-tapping-play.png
-            adb shell am force-stop com.aaronmorais.junglebox
-            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "demo=show\&seed=2\&depot=classic\&ff=144.5\&stop=146.5\&carry=1"
-            sleep 14
-            adb exec-out screencap -p > shots/2-jungle-depot.png
-            adb shell am force-stop com.aaronmorais.junglebox
-            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "demo=show\&seed=3\&depot=twin\&ff=103.5\&stop=105.5\&carry=1"
-            sleep 14
-            adb exec-out screencap -p > shots/3-twin-lanes.png
-            adb shell am force-stop com.aaronmorais.junglebox
-            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "demo=show\&seed=2\&depot=bend\&ff=212\&stop=214\&carry=1"
-            sleep 14
-            adb exec-out screencap -p > shots/4-big-bend.png
-            adb shell am force-stop com.aaronmorais.junglebox
-            adb shell am start -W -n com.aaronmorais.junglebox/.MainActivity --es jbquery "screen=hats\&xp=5200\&hat=tophat\&still=1"
-            sleep 14
-            adb exec-out screencap -p > shots/5-hats.png
-            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" > shots/focus-5.txt || true
-            adb logcat -d -v threadtime -b main,system,crash | grep -E "junglebox|JungleBox|chromium|AndroidRuntime|FATAL|DEBUG   :|libc    :|lowmemorykiller|lmkd|am_kill|am_proc_died|ActivityTaskManager: (START|Displayed)|WindowManager: .*junglebox" | tail -n 400 > shots/log.txt || true
+            ./shot.sh 2-jungle-depot 14 "demo=show&seed=2&depot=classic&ff=144.5&stop=146.5&carry=1"
+            ./shot.sh 3-twin-lanes 14 "demo=show&seed=3&depot=twin&ff=103.5&stop=105.5&carry=1"
+            ./shot.sh 4-big-bend 14 "demo=show&seed=2&depot=bend&ff=212&stop=214&carry=1"
+            ./shot.sh 5-hats 14 "screen=hats&xp=5200&hat=tophat&still=1"
+            adb logcat -d -v threadtime -b main,system,crash | grep -E "junglebox|JungleBox|chromium|AndroidRuntime|FATAL|DEBUG   :|ActivityManager: Killing|ActivityTaskManager: (START|Displayed)" | grep -vE "AppsFilter|GoogleInputMethodService|ImeTracker|WindowManagerShell" | tail -n 300 > shots/log.txt || true
+            cat shots/notes.txt
             ls -la shots
       - name: Publish pictures to the ci-screens-android branch
         if: always()
