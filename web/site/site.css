@@ -58,7 +58,10 @@ a:focus-visible, .btn:focus-visible { outline: 4px solid #fff; outline-offset: 4
 .cloud::before, .cloud::after { content: ""; position: absolute; background: inherit; border-radius: 50%; }
 .cloud::before { width: 46%; height: 150%; left: 14%; top: -72%; }
 .cloud::after { width: 36%; height: 120%; right: 16%; top: -48%; }
-.cloud-a { width: 300px; height: 82px; top: 150px; left: -90px; }
+/* The first two keep to the corners beside the logo, above every line of white text.
+   A cloud behind white words washes them out, and where the words fall changes with
+   the width of the window. */
+.cloud-a { width: 300px; height: 82px; top: clamp(60px, 8vw, 96px); left: -120px; }
 .cloud-b { width: 220px; height: 62px; top: 90px; right: -40px; }
 .cloud-c { width: 190px; height: 54px; top: 62%; right: 4%; }
 
@@ -217,7 +220,7 @@ a:focus-visible, .btn:focus-visible { outline: 4px solid #fff; outline-offset: 4
 @media (max-width: 760px) {
   body { font-size: 17px; }
   .tagline { margin-top: 10px; }
-  .cloud-a { top: 330px; left: -170px; }
+  .cloud-a { width: 230px; height: 62px; top: 40px; left: -140px; }
   .cloud-b { top: 30px; right: -150px; }
   .cloud-c { display: none; }
   .pad { grid-template-columns: 1fr; }
