@@ -1,0 +1,16 @@
+{
+  "name": "Jungle Box",
+  "short_name": "Jungle Box",
+  "description": "Sort the animals into their boxes before they get away. Don't box the pig.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#1c8fdc",
+  "theme_color": "#1c8fdc",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
