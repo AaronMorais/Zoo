@@ -19,7 +19,7 @@ stats.note("view", { page: location.pathname, robot: navigator.webdriver === tru
 document.addEventListener("click", (e) => {
   const link = (e.target as HTMLElement | null)?.closest?.("a");
   if (!link) return;
-  const what = link.id === "store" ? "store" : link.classList.contains("screen-link") ? "screen" : link.classList.contains("btn") ? "play" : "";
+  const what = link.id === "store" ? "store" : "";
   if (what) {
     stats.note("cta", { what });
     stats.flush();

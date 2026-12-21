@@ -4,7 +4,7 @@ A TapA Studios game. Started in 2012 as a cocos2d and Objective-C iPhone game, f
 
 Sort the animals into their boxes before they get away. Don't box the pig.
 
-https://junglebox.aaronmorais.com has the front page. The game itself plays in a browser at https://junglebox.aaronmorais.com/play/
+https://junglebox.aaronmorais.com is the front page. The live site no longer offers the game in the browser: its `/play/` page only runs as the silent show reel on the front page and sends any other visit back there. The game still plays in a browser locally (see below).
 
 ## What's in the repo
 
