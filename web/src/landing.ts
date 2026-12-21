@@ -1,6 +1,6 @@
 // The front page of junglebox.aaronmorais.com. It borrows the game's own art,
-// runs the game's show reel in the big screen, and turns the App Store button
-// on by itself the day the app is live.
+// runs the game's show reel in the big screen, and dresses the App Store link
+// in Apple's badge.
 
 import { boxOpenSvg } from "./art/props";
 import { logoSvg, portrait } from "./art/ui";
@@ -72,43 +72,20 @@ if (screen && !calm) {
 }
 
 // ---- The App Store button -------------------------------------------------------------
-// Apple's lookup answers whether the app is on the store yet. Until it is, the
-// button says so. After that it is Apple's own badge, linked to the store page.
+// The app is on the App Store, so the page ships with a plain link to it. Once
+// Apple's own badge has loaded, the badge takes the plain link's place.
 
-const store = $("store");
-function goLive(): void {
-  if (!store || store.classList.contains("live")) return;
-  const link = document.createElement("a");
-  link.id = "store";
-  link.className = "store live";
-  link.href = STORE_URL;
-  link.setAttribute("aria-label", "Download Jungle Box on the App Store");
+const store = $("store") as HTMLAnchorElement | null;
+if (store) {
+  store.href = STORE_URL;
   const badge = new Image();
   badge.alt = "Download on the App Store";
   badge.height = 56;
-  badge.onerror = () => {
-    link.classList.add("plain");
-    link.textContent = "Get it on the App Store";
+  badge.onload = () => {
+    store.classList.remove("plain");
+    store.replaceChildren(badge);
   };
   badge.src = "https://tools.applemediaservices.com/api/badges/download-on-the-app-store/black/en-us?size=250x83";
-  link.append(badge);
-  store.replaceWith(link);
 }
-
-declare global {
-  interface Window {
-    __jbStore?: (r: { resultCount?: number }) => void;
-  }
-}
-window.__jbStore = (r) => {
-  if (r && (r.resultCount ?? 0) > 0) goLive();
-};
-if (store && location.protocol !== "file:") {
-  const ask = document.createElement("script");
-  ask.src = `https://itunes.apple.com/lookup?id=${APP_ID}&callback=__jbStore`;
-  ask.async = true;
-  document.head.append(ask);
-}
-if (new URLSearchParams(location.search).has("live")) goLive();
 
 export {};
